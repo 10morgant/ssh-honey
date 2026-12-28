@@ -1,0 +1,118 @@
+/* SSH Honey palette: light-first, teal accent. Contrast ratios are documented in PALETTE.md.
+   Components should use only the semantic tokens (--bg, --text, ...), never the raw scales. */
+
+:root {
+    /* raw scales */
+    --teal-50: #effcfa; --teal-100: #cdf7f1; --teal-200: #9aeee3; --teal-300: #62dfd1; --teal-400: #2fc7b9;
+    --teal-500: #14aa9e; --teal-600: #0d8a82; --teal-700: #0b6e69; --teal-800: #0f5755; --teal-900: #114745; --teal-950: #062b2b;
+
+    --neutral-0: #ffffff; --neutral-50: #f6f8f9; --neutral-100: #eceff1; --neutral-200: #dde2e6; --neutral-300: #c4ccd2;
+    --neutral-400: #97a3ac; --neutral-500: #66737d; --neutral-600: #4f5c66; --neutral-700: #3b4650; --neutral-800: #29333b;
+    --neutral-850: #20282f; --neutral-900: #171d23; --neutral-950: #0d1216;
+
+    --green-50: #eefaf2; --green-100: #d3f1de; --green-300: #80d8a3; --green-400: #4cc27b; --green-600: #1a7f45; --green-700: #17663a; --green-900: #0f3b23; --green-950: #082414;
+    --amber-50: #fff8e8; --amber-100: #feecc2; --amber-300: #f7c862; --amber-400: #eeae2b; --amber-600: #9a5f00; --amber-700: #7a4a00; --amber-900: #432900; --amber-950: #2a1a00;
+    --red-50: #fff1ef; --red-100: #ffdcd7; --red-300: #fba79c; --red-400: #f27d6e; --red-600: #c23a2b; --red-700: #9c2c20; --red-900: #521711; --red-950: #33100c;
+    --blue-50: #eff6ff; --blue-100: #d9e8ff; --blue-300: #9cc2fb; --blue-400: #6ba2f4; --blue-600: #2c64c6; --blue-700: #234fa0; --blue-900: #14295a; --blue-950: #0c1a3b;
+
+    /* semantic tokens: light (default) */
+    color-scheme: light;
+    --bg: var(--neutral-50);
+    --surface: var(--neutral-0);
+    --surface-raised: var(--neutral-0);
+    --surface-sunken: var(--neutral-100);
+    --text: var(--neutral-900);
+    --text-muted: var(--neutral-600);
+    --text-on-accent: var(--neutral-0);
+    --border: var(--neutral-200);            /* decorative dividers only */
+    --border-control: var(--neutral-500);    /* inputs, buttons, anything that must be perceivable (3:1) */
+    --accent: var(--teal-700);
+    --accent-hover: var(--teal-800);
+    --accent-subtle: var(--teal-50);
+    --accent-text: var(--teal-700);
+    --focus: var(--teal-600);
+
+    --success-bg: var(--green-50); --success-text: var(--green-700); --success-solid: var(--green-600);
+    --warning-bg: var(--amber-50); --warning-text: var(--amber-700); --warning-solid: var(--amber-600);
+    --error-bg: var(--red-50);     --error-text: var(--red-700);     --error-solid: var(--red-600);
+    --info-bg: var(--blue-50);     --info-text: var(--blue-700);     --info-solid: var(--blue-600);
+
+    /* data visualisation: categorical (max 5 series) */
+    --viz-1: #0b7f78; --viz-2: #c4560a; --viz-3: #2c64c6; --viz-4: #a8287f; --viz-other: #3b4650;
+    /* sequential (low to high) */
+    --viz-seq-1: var(--teal-100); --viz-seq-2: var(--teal-300); --viz-seq-3: var(--teal-500); --viz-seq-4: var(--teal-700); --viz-seq-5: var(--teal-900);
+    --viz-grid: var(--neutral-200);
+
+    --shadow-raised: 0 1px 2px rgb(13 18 22 / .08), 0 4px 12px rgb(13 18 22 / .06);
+}
+
+/* dark tokens: manual data-theme="dark", repeated below for the system preference (CSS can't share the block) */
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: var(--neutral-950);
+    --surface: var(--neutral-900);
+    --surface-raised: var(--neutral-850);
+    --surface-sunken: #0a0e11;
+    --text: var(--neutral-100);
+    --text-muted: var(--neutral-400);
+    --text-on-accent: var(--neutral-950);
+    --border: var(--neutral-800);
+    --border-control: var(--neutral-500);
+    --accent: var(--teal-400);
+    --accent-hover: var(--teal-300);
+    --accent-subtle: #0c3534;
+    --accent-text: var(--teal-300);
+    --focus: var(--teal-300);
+
+    --success-bg: var(--green-950); --success-text: var(--green-300); --success-solid: var(--green-400);
+    --warning-bg: var(--amber-950); --warning-text: var(--amber-300); --warning-solid: var(--amber-400);
+    --error-bg: var(--red-950);     --error-text: var(--red-300);     --error-solid: var(--red-400);
+    --info-bg: var(--blue-950);     --info-text: var(--blue-300);     --info-solid: var(--blue-400);
+
+    --viz-1: #2fc7b9; --viz-2: #f29a5c; --viz-3: #5f98f2; --viz-4: #f7a8d8; --viz-other: #c4ccd2;
+    --viz-seq-1: var(--teal-900); --viz-seq-2: var(--teal-700); --viz-seq-3: var(--teal-500); --viz-seq-4: var(--teal-300); --viz-seq-5: var(--teal-100);
+    --viz-grid: var(--neutral-800);
+
+    --shadow-raised: none;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: var(--neutral-950);
+        --surface: var(--neutral-900);
+        --surface-raised: var(--neutral-850);
+        --surface-sunken: #0a0e11;
+        --text: var(--neutral-100);
+        --text-muted: var(--neutral-400);
+        --text-on-accent: var(--neutral-950);
+        --border: var(--neutral-800);
+        --border-control: var(--neutral-500);
+        --accent: var(--teal-400);
+        --accent-hover: var(--teal-300);
+        --accent-subtle: #0c3534;
+        --accent-text: var(--teal-300);
+        --focus: var(--teal-300);
+
+        --success-bg: var(--green-950); --success-text: var(--green-300); --success-solid: var(--green-400);
+        --warning-bg: var(--amber-950); --warning-text: var(--amber-300); --warning-solid: var(--amber-400);
+        --error-bg: var(--red-950);     --error-text: var(--red-300);     --error-solid: var(--red-400);
+        --info-bg: var(--blue-950);     --info-text: var(--blue-300);     --info-solid: var(--blue-400);
+
+        --viz-1: #2fc7b9; --viz-2: #f29a5c; --viz-3: #5f98f2; --viz-4: #f7a8d8; --viz-other: #c4ccd2;
+        --viz-seq-1: var(--teal-900); --viz-seq-2: var(--teal-700); --viz-seq-3: var(--teal-500); --viz-seq-4: var(--teal-300); --viz-seq-5: var(--teal-100);
+        --viz-grid: var(--neutral-800);
+
+        --shadow-raised: none;
+    }
+}
+
+@media (prefers-contrast: more) {
+    :root { --border: var(--neutral-500); --text-muted: var(--neutral-700) }
+}
+@media (prefers-contrast: more) {
+    :root[data-theme="dark"] { --border: var(--neutral-500); --text-muted: var(--neutral-300) }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --border: var(--neutral-500); --text-muted: var(--neutral-300) }
+}
