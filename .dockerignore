@@ -1,0 +1,14 @@
+.git
+.venv
+.idea
+__pycache__
+*.py[cod]
+*.db
+*.db-*
+host*.key
+data/
+tests/
+.env
+.env.*
+*.md
+.pytest_cache

@@ -7,11 +7,41 @@ uv sync
 ADMIN_PASSWORD='a long passphrase' uv run python main.py --port 22 --port 2222
 ```
 
-Repeat `--port`/`-p` for every SSH port to listen on (default: 2222). Binding
-ports below 1024 needs root or `CAP_NET_BIND_SERVICE`; if any port cannot be
-bound, nothing is started. The dashboard is at http://127.0.0.1:8080 by
-default. Run `python main.py --help` for `--host`, `--dashboard-host` and
-`--dashboard-port`.
+Repeat `--port`/`-p` for every SSH port to listen on (default: 2222). If any
+port cannot be bound, nothing is started. The dashboard is at
+http://127.0.0.1:8080 by default. Run `python main.py --help` for `--host`,
+`--dashboard-host` and `--dashboard-port`. Set `DATA_DIR` to keep the database
+and host keys somewhere other than next to `main.py`.
+
+### Ports below 1024
+
+Linux only lets root bind ports below 1024, so `--port 22` fails with
+"permission denied" for a normal user. Pick one:
+
+- **Docker Compose (recommended)**: Docker binds the host ports and forwards
+  them to an unprivileged container. See below.
+- **Capability**: `sudo setcap cap_net_bind_service=+ep "$(readlink -f .venv/bin/python)"`.
+  Applies to that whole interpreter and must be redone when uv replaces it.
+- **systemd**: add `AmbientCapabilities=CAP_NET_BIND_SERVICE` to the unit.
+- **Redirect**: keep 2222 and add
+  `iptables -t nat -A PREROUTING -p tcp --dport 22 -j REDIRECT --to-port 2222`.
+
+### Docker
+
+```sh
+cp .env.example .env   # set ADMIN_PASSWORD
+docker compose up -d --build
+```
+
+The container runs as a non-root user with all capabilities dropped and a
+read-only filesystem; it listens on 2222 inside, and `docker-compose.yml` maps
+host ports 22 and 2222 to it (add more lines for more ports). Move the host's
+real sshd off port 22 first. The dashboard is published on 127.0.0.1:8080 only.
+Database, host keys and the GeoIP file live in the `data` volume; fetch GeoIP
+with `docker compose run --rm --entrypoint python honeypot update_geo.py --target /data/dbip-city-lite.mmdb`
+and seed demo data with `docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`.
+Attacker IPs are preserved on Linux (iptables DNAT); Docker Desktop on macOS
+and Windows shows the gateway address instead.
 
 ## Dashboard access
 
