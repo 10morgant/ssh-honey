@@ -1,0 +1,29 @@
+services:
+  honeypot:
+    build: .
+    image: ssh-honey
+    container_name: ssh-honey
+    restart: unless-stopped
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env or the environment}
+    ports:
+      # Docker (as root) binds the host ports; the container only listens on 2222.
+      # Move the host's real sshd off port 22 first. Add more lines for more ports.
+      - "22:2222"
+      - "2222:2222"
+      # dashboard: localhost only; reach it through an SSH tunnel or a TLS reverse proxy
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data   # honeypot.db, host keys, dbip-city-lite.mmdb
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  data:

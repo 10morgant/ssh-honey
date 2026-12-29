@@ -31,3 +31,7 @@ htmlcov/
 *.sqlite3-journal
 *.sqlite3-shm
 *.sqlite3-wal
+
+# GeoIP database and host keys
+data/
+host*.key

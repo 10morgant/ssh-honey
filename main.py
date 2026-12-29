@@ -1,16 +1,31 @@
 #!/usr/bin/env python3
-"""Async SSH honeypot + dashboard.  pip install asyncssh aiohttp
-ADMIN_PASSWORD=change-me python app.py   -> SSH :2222, UI http://127.0.0.1:8080 (user: admin)
+"""Async SSH honeypot + dashboard.
+ADMIN_PASSWORD=change-me python main.py --port 22 --port 2222   -> dashboard http://127.0.0.1:8080 (user: admin)
 """
-import asyncio, base64, hmac, json, os, random, re, sqlite3, time
+import asyncio, hashlib, hmac, json, os, random, re, secrets, sqlite3, time
 from collections import Counter
 from pathlib import Path
+from typing import Annotated
+from urllib.parse import quote, urlsplit
 
 import asyncssh
+import typer
 from aiohttp import web
 
+import geo
+
 BASE = Path(__file__).parent
-PASSWORD = os.environ.get("ADMIN_PASSWORD", "changeme")
+DATA = Path(os.environ.get("DATA_DIR") or BASE)  # database and host keys
+DATA.mkdir(parents=True, exist_ok=True)
+# filled in from the command line by cli()
+PASSWORD = ""
+SSH_HOST, SSH_PORTS = "0.0.0.0", [2222]
+DASHBOARD_HOST, DASHBOARD_PORT = "127.0.0.1", 8080
+
+SESSION_COOKIE, SESSION_SECONDS = "session", 12 * 3600
+LOCKOUT_TRIES, LOCKOUT_SECONDS = 5, 15 * 60
+TOKEN_PREFIX = "shk_"
+PUBLIC_PATHS = {"/login", "/logout", "/palette.css"}
 
 DEFAULTS = {
     # identity
@@ -19,8 +34,7 @@ DEFAULTS = {
     "kernel": "5.15.0-91-generic",
     "pre_login_banner": "",   # shown before authentication
     "motd": "",               # shown after an interactive login
-    # listener (changing these restarts the SSH listener)
-    "ssh_port": 2222,
+    # listener (changing these restarts the SSH listeners; ports are set on the command line)
     "login_timeout": 20,
     "host_key_type": "rsa",
     "kex_algs": [], "encryption_algs": [], "mac_algs": [],  # empty = library defaults
@@ -51,10 +65,10 @@ DEFAULTS = {
         "cat notes.txt": "TODO: rotate backups",
     },
 }
-RESTART_KEYS = {"ssh_port", "banner", "login_timeout", "host_key_type", "kex_algs", "encryption_algs", "mac_algs"}
+RESTART_KEYS = {"banner", "login_timeout", "host_key_type", "kex_algs", "encryption_algs", "mac_algs"}
 # key -> (min, max) for ints, choices for strings, max length for text
 LIMITS = {
-    "ssh_port": (1, 65535), "login_timeout": (1, 600), "accept_after": (1, 100), "accept_after_max": (1, 100),
+    "login_timeout": (1, 600), "accept_after": (1, 100), "accept_after_max": (1, 100),
     "max_auth_tries": (1, 100), "auth_delay_ms": (0, 30000), "idle_timeout": (1, 86400),
     "session_seconds": (1, 86400), "max_commands": (1, 10000), "max_sessions": (1, 10000),
     "max_sessions_per_ip": (1, 10000), "retention_days": (1, 3650),
@@ -65,7 +79,7 @@ LIMITS = {
 HOST_KEYS = {"rsa": ("ssh-rsa", "host.key"), "ed25519": ("ssh-ed25519", "host_ed25519.key"),
              "ecdsa": ("ecdsa-sha2-nistp256", "host_ecdsa.key")}
 
-db = sqlite3.connect(BASE / "honeypot.db")
+db = sqlite3.connect(DATA / "honeypot.db")
 db.row_factory = sqlite3.Row
 db.executescript("""
 PRAGMA journal_mode=WAL;
@@ -73,10 +87,15 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, ip TEXT, started REAL, ended REAL);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session INTEGER, time REAL,
   ip TEXT, kind TEXT, username TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY, name TEXT, hash TEXT UNIQUE,
+  created REAL, last_used REAL);
 """)
-cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")}
+# ignore settings that no longer exist (ssh_port moved to the command line)
+cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings") if r["key"] in DEFAULTS}
 sockets, active, active_by_ip = set(), set(), Counter()
-ssh_server = None
+ssh_servers = []
+web_sessions = {}   # cookie value -> expiry; cleared on restart, which simply asks for a new login
+failures = {}       # ip -> [count, locked_until]
 
 
 def query(sql, *args):
@@ -265,12 +284,169 @@ async def shell(process):
         process.exit(0)
 
 
+def client_ip(request):
+    return request.remote or ""
+
+
+def locked_for(ip):
+    """Seconds left in this IP's lockout, or 0."""
+    entry = failures.get(ip)
+    if not entry:
+        return 0
+    remaining = entry[1] - time.time()
+    if remaining <= 0 and entry[1]:
+        del failures[ip]
+        return 0
+    return max(0, int(remaining) + 1)
+
+
+def note_failure(ip):
+    entry = failures.setdefault(ip, [0, 0])
+    entry[0] += 1
+    if entry[0] >= LOCKOUT_TRIES:
+        entry[:] = [0, time.time() + LOCKOUT_SECONDS]
+
+
+def check_password(username, password):
+    ok = hmac.compare_digest(username.encode(), b"admin") & hmac.compare_digest(password.encode(), PASSWORD.encode())
+    return bool(ok)
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def check_token(token):
+    """Returns the token's database id when valid, else None."""
+    if not token.startswith(TOKEN_PREFIX):
+        return None
+    rows = query("SELECT id FROM api_tokens WHERE hash=?", token_hash(token))
+    if not rows:
+        return None
+    with db:
+        db.execute("UPDATE api_tokens SET last_used=? WHERE id=?", (time.time(), rows[0]["id"]))
+    return rows[0]["id"]
+
+
+def session_valid(cookie):
+    expires = web_sessions.get(cookie)
+    if not expires:
+        return False
+    if expires < time.time():
+        del web_sessions[cookie]
+        return False
+    web_sessions[cookie] = time.time() + SESSION_SECONDS  # sliding expiry
+    return True
+
+
+def secure(request):
+    return request.secure or request.headers.get("X-Forwarded-Proto") == "https"
+
+
+def set_session(response, request, cookie):
+    response.set_cookie(SESSION_COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, samesite="Strict",
+                        secure=secure(request), path="/")
+
+
+def safe_next(value):
+    """Only allow same-site paths as a post-login destination."""
+    parts = urlsplit(value or "")
+    if parts.scheme or parts.netloc or not parts.path.startswith("/") or parts.path.startswith("//"):
+        return "/"
+    return parts.path + (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
+
+
 @web.middleware
 async def auth(request, handler):
-    expected = "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode()
-    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected.encode()):
-        return web.Response(status=401, headers={"WWW-Authenticate": "Basic"})
-    return await handler(request)
+    if request.path in PUBLIC_PATHS:
+        return await handler(request)
+    ip = client_ip(request)
+    if session_valid(request.cookies.get(SESSION_COOKIE, "")):
+        request["auth"] = "session"
+        return await handler(request)
+    header = request.headers.get("Authorization", "")
+    if header.startswith("Bearer "):
+        if wait := locked_for(ip):
+            return web.Response(status=429, text="Too many failed attempts", headers={"Retry-After": str(wait)})
+        if token_id := check_token(header[7:].strip()):
+            request["auth"] = "token"
+            request["token_id"] = token_id
+            return await handler(request)
+        note_failure(ip)
+        return web.Response(status=401, text="Invalid API token")
+    if request.path.startswith("/api/") or request.method != "GET":
+        return web.Response(status=401, text="Authentication required")
+    target = request.path_qs
+    raise web.HTTPSeeOther(f"/login?next={quote(target, safe='')}" if target != "/" else "/login")
+
+
+def require_session(request):
+    if request.get("auth") != "session":
+        raise web.HTTPForbidden(text="Log in to the dashboard to manage API tokens")
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Log in · SSH Honey</title><link rel="stylesheet" href="/palette.css">
+<style>
+:root { font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif }
+* { box-sizing: border-box }
+body { display: grid; min-height: 100vh; margin: 0; place-items: center; background: var(--bg); color: var(--text) }
+form { width: min(360px, calc(100vw - 32px)); padding: 28px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-raised) }
+h1 { margin: 0 0 18px; font-size: 20px; letter-spacing: -.03em }
+label { display: block; margin: 12px 0 5px; font-size: 12px; font-weight: 600 }
+input { width: 100%; padding: 8px 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface); color: inherit; font: inherit }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+button { width: 100%; margin-top: 18px; padding: 9px 13px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: var(--text-on-accent); font: inherit; cursor: pointer }
+button:hover { border-color: var(--accent-hover); background: var(--accent-hover) }
+.error { margin: 0 0 12px; padding: 8px 10px; border-radius: 7px; background: var(--error-bg); color: var(--error-text); font-size: 12px }
+</style>
+<script>try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+</head><body>
+<form method="post" action="/login">
+<h1>SSH Honey</h1>
+{error}
+<input type="hidden" name="next" value="{next}">
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" required autofocus>
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Log in</button>
+</form></body></html>"""
+
+
+def login_page(next_path, error="", status=200):
+    box = f'<p class="error" role="alert">{error}</p>' if error else ""
+    html = LOGIN_PAGE.replace("{error}", box).replace("{next}", next_path.replace("&", "&amp;").replace('"', "&quot;"))
+    return web.Response(text=html, content_type="text/html", status=status)
+
+
+async def login_form(request):
+    if session_valid(request.cookies.get(SESSION_COOKIE, "")):
+        raise web.HTTPSeeOther(safe_next(request.query.get("next")))
+    return login_page(safe_next(request.query.get("next")))
+
+
+async def login(request):
+    form = await request.post()
+    next_path = safe_next(form.get("next"))
+    ip = client_ip(request)
+    if wait := locked_for(ip):
+        return login_page(next_path, f"Too many failed attempts. Try again in {wait} seconds.", 429)
+    if not check_password(str(form.get("username", "")), str(form.get("password", ""))):
+        note_failure(ip)
+        return login_page(next_path, "Wrong username or password.", 401)
+    failures.pop(ip, None)
+    cookie = secrets.token_urlsafe(32)
+    web_sessions[cookie] = time.time() + SESSION_SECONDS
+    response = web.HTTPSeeOther(next_path)
+    set_session(response, request, cookie)
+    raise response
+
+
+async def logout(request):
+    web_sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
+    response = web.HTTPSeeOther("/login")
+    response.del_cookie(SESSION_COOKIE, path="/")
+    raise response
 
 
 async def index(request):
@@ -281,16 +457,15 @@ async def palette(request):
     return web.FileResponse(BASE / "palette.css")
 
 
+async def world(request):
+    return web.FileResponse(BASE / "world.json")
+
+
 async def stats(request):
     period = request.query.get("period", "24h")
-    periods = {
-        "24h": (86400, 3600),
-        "30d": (30 * 86400, 86400),
-        "1y": (365 * 86400, 7 * 86400),
-    }
-    if period not in periods:
+    if period not in PERIODS:
         raise web.HTTPBadRequest(text="period must be 24h, 30d, or 1y")
-    duration, step = periods[period]
+    duration, step = PERIODS[period]
     now = time.time()
     requested_start = now - duration
     coverage_start = max(requested_start, now - cfg["retention_days"] * 86400)
@@ -309,29 +484,126 @@ async def stats(request):
                      "WHERE kind=? AND time>=? GROUP BY 1 ORDER BY 2 DESC LIMIT 8",
                      kind, coverage_start)
 
-    summary = query(
-        "SELECT COUNT(*) connections, COUNT(DISTINCT ip) sources FROM events "
-        "WHERE kind='connect' AND time>=?", coverage_start)[0]
-    summary["logins"] = query(
-        "SELECT COUNT(*) n FROM events WHERE kind='login' AND time>=?",
-        coverage_start)[0]["n"]
-    summary["commands"] = query(
-        "SELECT COUNT(*) n FROM events WHERE kind='command' AND time>=?",
-        coverage_start)[0]["n"]
+    summary = summarise(coverage_start, now)
+    previous = summarise(requested_start - duration, requested_start)
+    previous["comparable"] = requested_start - duration >= now - cfg["retention_days"] * 86400
+    countries, places, unlocated = geo_summary(coverage_start)
     return web.json_response({
         "totals": {"active now": len(active),
                    "sessions": query("SELECT COUNT(*) n FROM sessions")[0]["n"],
                    "unique IPs": query("SELECT COUNT(DISTINCT ip) n FROM sessions")[0]["n"]},
         "period": period,
         "summary": summary,
+        "previous": previous,
         "timeline": timeline,
         "coverage": {"start": coverage_start, "requested_start": requested_start,
                      "retention_days": cfg["retention_days"]},
+        "geo": {"countries": countries, "places": places, "unlocated": unlocated,
+                "database": geo.status()},
         "top": {"IPs": top("ip", "connect"), "Usernames": top("username", "login"),
                 "Passwords": top("data", "login"), "Commands": top("data", "command")},
         "sessions": session_rows("", [], 8, 0),
-        "recent": query("SELECT * FROM events ORDER BY id DESC LIMIT 100"),
+        "recent": [e | {"geo": geo.lookup(e["ip"])} for e in query("SELECT * FROM events ORDER BY id DESC LIMIT 14")],
     })
+
+
+def summarise(start, end):
+    """Headline counts for events in [start, end)."""
+    row = query("SELECT COUNT(*) connections, COUNT(DISTINCT ip) sources FROM events "
+                "WHERE kind='connect' AND time>=? AND time<?", start, end)[0]
+    for kind, name in (("login", "logins"), ("command", "commands")):
+        row[name] = query("SELECT COUNT(*) n FROM events WHERE kind=? AND time>=? AND time<?",
+                          kind, start, end)[0]["n"]
+    return row
+
+
+PERIODS = {"24h": (86400, 3600), "30d": (30 * 86400, 86400), "1y": (365 * 86400, 7 * 86400)}
+DURATION_BUCKETS = (("Under 5s", 5), ("5-30s", 30), ("30s-2m", 120), ("2-10m", 600), ("Over 10m", None))
+
+
+async def stats_detail(request):
+    """Distributions and rankings behind the Statistics page."""
+    period = request.query.get("period", "24h")
+    if period not in PERIODS:
+        raise web.HTTPBadRequest(text="period must be 24h, 30d, or 1y")
+    try:
+        tz = max(-840, min(840, int(request.query.get("tz", 0))))  # minutes behind UTC, as Date.getTimezoneOffset
+    except ValueError:
+        raise web.HTTPBadRequest(text="tz must be a number")
+    now = time.time()
+    since = max(now - PERIODS[period][0], now - cfg["retention_days"] * 86400)
+
+    def top(column, kind, limit=10):
+        return query(f"SELECT {column} name, COUNT(*) n FROM events WHERE kind=? AND time>=? AND {column}!='' "
+                     "GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?", kind, since, limit)
+
+    shift = -tz * 60
+    hours = [0] * 24
+    for r in query("SELECT CAST(strftime('%H', time+?, 'unixepoch') AS INTEGER) h, COUNT(*) n FROM events "
+                   "WHERE kind='connect' AND time>=? GROUP BY h", shift, since):
+        hours[r["h"]] = r["n"]
+    weekdays = [0] * 7  # Monday first
+    for r in query("SELECT CAST(strftime('%w', time+?, 'unixepoch') AS INTEGER) d, COUNT(*) n FROM events "
+                   "WHERE kind='connect' AND time>=? GROUP BY d", shift, since):
+        weekdays[(r["d"] - 1) % 7] = r["n"]
+
+    rows = query("SELECT s.ip, s.started, s.ended, "
+                 "EXISTS(SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='login') logins, "
+                 "EXISTS(SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='command') commands "
+                 "FROM sessions s WHERE s.started>=?", since)
+    durations = [0] * len(DURATION_BUCKETS)
+    lengths = []
+    for r in rows:
+        if r["ended"] is None:
+            continue
+        length = max(0.0, r["ended"] - r["started"])
+        lengths.append(length)
+        durations[next(i for i, (_, cap) in enumerate(DURATION_BUCKETS) if cap is None or length < cap)] += 1
+    visits = {}
+    for r in rows:
+        visits[r["ip"]] = visits.get(r["ip"], 0) + 1
+    countries, _, unlocated = geo_summary(since)
+    return web.json_response({
+        "period": period,
+        "funnel": {"sessions": len(rows), "logins": sum(r["logins"] for r in rows),
+                   "commands": sum(r["commands"] for r in rows)},
+        "engagement": {"average_seconds": sum(lengths) / len(lengths) if lengths else 0,
+                       "longest_seconds": max(lengths, default=0),
+                       "sources": len(visits), "returning": sum(1 for n in visits.values() if n > 1)},
+        "hours": hours, "weekdays": weekdays,
+        "durations": [{"label": label, "n": n} for (label, _), n in zip(DURATION_BUCKETS, durations)],
+        "countries": countries[:10], "unlocated": unlocated,
+        "top": {"Source IPs": top("ip", "connect"), "Usernames": top("username", "login"),
+                "Passwords": top("data", "login"), "Commands": top("data", "command"),
+                "SSH clients": top("data", "client"), "Public keys offered": top("data", "pubkey")},
+        "pairs": query("SELECT username||' : '||data name, COUNT(*) n FROM events WHERE kind='login' AND time>=? "
+                       "GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10", since),
+    })
+
+
+def geo_summary(since):
+    """Connections per country and per map location, from source IPs seen since `since`."""
+    geo.status()  # picks up a freshly downloaded database
+    countries, places, unlocated = {}, {}, 0
+    for row in query("SELECT ip, COUNT(*) n FROM events WHERE kind='connect' AND time>=? GROUP BY ip", since):
+        where = geo.lookup(row["ip"])
+        if not where:
+            unlocated += row["n"]
+            continue
+        c = countries.setdefault(where["country_code"], {"code": where["country_code"], "name": where["country"],
+                                                         "connections": 0, "ips": 0})
+        c["connections"] += row["n"]
+        c["ips"] += 1
+        if where["lat"] is None or where["lon"] is None:
+            continue
+        key = (round(where["lat"], 1), round(where["lon"], 1))
+        p = places.setdefault(key, {"lat": key[0], "lon": key[1], "city": where["city"],
+                                    "country": where["country"], "code": where["country_code"],
+                                    "connections": 0, "ips": 0})
+        p["connections"] += row["n"]
+        p["ips"] += 1
+    ranked = sorted(countries.values(), key=lambda c: -c["connections"])
+    return ranked, sorted(places.values(), key=lambda p: -p["connections"])[:300], unlocated
 
 
 SESSION_SELECT = (
@@ -341,8 +613,43 @@ SESSION_SELECT = (
     "FROM sessions s")
 
 
-def session_rows(where, args, limit, offset):
-    return query(f"{SESSION_SELECT} {where} ORDER BY s.id DESC LIMIT ? OFFSET ?", *args, limit, offset)
+SORTS = {"newest": "s.id DESC", "oldest": "s.id ASC",
+         "longest": "(s.ended - s.started) IS NULL, (s.ended - s.started) DESC, s.id DESC",
+         "commands": "commands DESC, s.id DESC", "logins": "logins DESC, s.id DESC"}
+SINCE = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "1y": 365 * 86400}
+ACTIVITY = {
+    "none": "NOT EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command'))",
+    "logins": "EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='login')",
+    "commands": "EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='command')",
+}
+
+
+def session_rows(where, args, limit, offset, order="s.id DESC"):
+    rows = query(f"{SESSION_SELECT} {where} ORDER BY {order} LIMIT ? OFFSET ?", *args, limit, offset)
+    for row in rows:
+        row["geo"] = geo.lookup(row["ip"])
+    return rows
+
+
+def number(request, name):
+    raw = request.query.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        raise web.HTTPBadRequest(text=f"{name} must be a number")
+
+
+def session_countries():
+    """Countries that have sessions, for the filter menu."""
+    found = {}
+    for r in query("SELECT ip, COUNT(*) n FROM sessions GROUP BY ip"):
+        where = geo.lookup(r["ip"])
+        code = (where or {}).get("country_code") or "??"
+        c = found.setdefault(code, {"code": code, "name": where["country"] if where else "Unknown", "sessions": 0})
+        c["sessions"] += r["n"]
+    return sorted(found.values(), key=lambda c: (c["code"] == "??", c["name"]))
 
 
 async def sessions(request):
@@ -351,16 +658,53 @@ async def sessions(request):
         offset = max(int(request.query.get("offset", 0)), 0)
     except ValueError:
         raise web.HTTPBadRequest(text="limit and offset must be numbers")
+    q = request.query
     clauses, args = [], []
-    if ip := request.query.get("ip", "").strip():
+    if ip := q.get("ip", "").strip():
         clauses.append("s.ip LIKE ?")
         args.append(f"%{ip}%")
-    if request.query.get("commands") == "1":
-        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='command')")
+    if q.get("commands") == "1":
+        clauses.append(ACTIVITY["commands"])
+    if activity := q.get("activity", ""):
+        if activity not in ACTIVITY:
+            raise web.HTTPBadRequest(text="Unknown activity")
+        clauses.append(ACTIVITY[activity])
+    if text := q.get("text", "").strip():
+        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command','client') "
+                       "AND (e.username LIKE ? ESCAPE '\\' OR e.data LIKE ? ESCAPE '\\'))")
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        args.extend([like, like])
+    if period := q.get("since", ""):
+        if period not in SINCE:
+            raise web.HTTPBadRequest(text="Unknown time range")
+        clauses.append("s.started>=?")
+        args.append(time.time() - SINCE[period])
+    if q.get("active") == "1":
+        ids = list(active)
+        clauses.append(f"s.id IN ({','.join('?' * len(ids))})")
+        args.extend(ids)
+    low, high = number(request, "min_seconds"), number(request, "max_seconds")
+    if low is not None:
+        clauses.append("s.ended IS NOT NULL AND s.ended-s.started>=?")
+        args.append(low)
+    if high is not None:
+        clauses.append("s.ended IS NOT NULL AND s.ended-s.started<?")
+        args.append(high)
+    if country := q.get("country", "").strip().upper():
+        ips = [r["ip"] for r in query("SELECT DISTINCT ip FROM sessions")
+               if ((geo.lookup(r["ip"]) or {}).get("country_code") or "??") == country]
+        clauses.append(f"s.ip IN ({','.join('?' * len(ips))})")
+        args.extend(ips)
+    sort = q.get("sort", "newest")
+    if sort not in SORTS:
+        raise web.HTTPBadRequest(text="Unknown sort")
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     total = query(f"SELECT COUNT(*) n FROM sessions s {where}", *args)[0]["n"]
-    return web.json_response({"total": total, "limit": limit, "offset": offset,
-                              "sessions": session_rows(where, args, limit, offset)})
+    body = {"total": total, "limit": limit, "offset": offset,
+            "sessions": session_rows(where, args, limit, offset, SORTS[sort])}
+    if q.get("facets") == "1":
+        body["countries"] = session_countries()
+    return web.json_response(body)
 
 
 async def session(request):
@@ -369,7 +713,7 @@ async def session(request):
     if not rows:
         raise web.HTTPNotFound(text="Session not found")
     return web.json_response({
-        "session": rows[0] | {"active": sid in active},
+        "session": rows[0] | {"active": sid in active, "geo": geo.lookup(rows[0]["ip"])},
         "events": query("SELECT * FROM events WHERE session=? ORDER BY id LIMIT 500", sid)})
 
 
@@ -415,34 +759,44 @@ def validate(new):
             raise web.HTTPBadRequest(text="banner must be printable text without a leading space")
     if "kernel" in new and not re.fullmatch(r"[\x21-\x7e]+", new["kernel"]):
         raise web.HTTPBadRequest(text="kernel must not contain spaces")
-    if new.get("ssh_port") == 8080:
-        raise web.HTTPBadRequest(text="ssh_port clashes with the dashboard port")
     if not all(isinstance(v, str) and len(v) <= 4096 for v in new.get("commands", {}).values()):
         raise web.HTTPBadRequest(text="Command outputs must be text")
     merged = cfg | new
-    if merged["accept_after"] > merged["accept_after_max"] and "accept_after_max" in new:
+    if merged["auth_mode"] == "random" and merged["accept_after"] > merged["accept_after_max"]:
         raise web.HTTPBadRequest(text="accept_after_max must not be below accept_after")
 
 
 def host_key_file(kind=None):
     algorithm, name = HOST_KEYS[kind or cfg["host_key_type"]]
-    path = BASE / name
+    path = DATA / name
     if not path.exists():
         asyncssh.generate_private_key(algorithm).write_private_key(path)
         path.chmod(0o600)
     return path
 
 
+async def stop_ssh():
+    for server in ssh_servers:
+        server.close()
+    ssh_servers.clear()
+    await asyncio.sleep(0)
+
+
 async def start_ssh():
-    global ssh_server
-    if ssh_server:
-        ssh_server.close()
-        await asyncio.sleep(0)
-        ssh_server = None
+    """Listen on every configured port; if any fails, none are left open."""
+    await stop_ssh()
     options = {k: cfg[k] for k in ("kex_algs", "encryption_algs", "mac_algs") if cfg[k]}
-    ssh_server = await asyncssh.create_server(
-        SSH, "0.0.0.0", cfg["ssh_port"], server_host_keys=[str(host_key_file())], process_factory=shell,
-        server_version=cfg["banner"], login_timeout=cfg["login_timeout"], **options)
+    try:
+        for port in SSH_PORTS:
+            ssh_servers.append(await asyncssh.create_server(
+                SSH, SSH_HOST, port, server_host_keys=[str(host_key_file())], process_factory=shell,
+                server_version=cfg["banner"], login_timeout=cfg["login_timeout"], **options))
+    except OSError as exc:
+        await stop_ssh()
+        raise OSError(exc.errno, f"port {port}: {exc.strerror or exc}") from exc
+    except Exception:
+        await stop_ssh()
+        raise
 
 
 async def restart_ssh(previous):
@@ -481,10 +835,10 @@ async def save_settings(request):
 async def server_info(request):
     key = asyncssh.read_private_key(host_key_file()).convert_to_public()
     return web.json_response({
-        "listening": ssh_server is not None, "port": cfg["ssh_port"],
+        "listening": bool(ssh_servers), "ports": list(SSH_PORTS), "host": SSH_HOST,
         "host_key": {"type": cfg["host_key_type"], "algorithm": key.algorithm.decode(),
                      "fingerprint": key.get_fingerprint()},
-        "supported": supported_algs(),
+        "supported": supported_algs(), "geo": geo.status(),
         "active": {"sessions": len(active), "ips": len(active_by_ip)}})
 
 
@@ -497,8 +851,44 @@ async def regenerate_key(request):
     return await server_info(request)
 
 
+def token_list():
+    return query("SELECT id, name, created, last_used FROM api_tokens ORDER BY created DESC")
+
+
+async def list_tokens(request):
+    require_session(request)
+    return web.json_response(token_list())
+
+
+async def create_token(request):
+    require_session(request)
+    require_json(request)
+    body = await request.json()
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= 64:
+        raise web.HTTPBadRequest(text="name must be 1 to 64 characters")
+    if len(token_list()) >= 50:
+        raise web.HTTPBadRequest(text="Too many tokens; revoke one first")
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    with db:
+        row = db.execute("INSERT INTO api_tokens(name,hash,created) VALUES(?,?,?)",
+                         (name.strip(), token_hash(token), time.time())).lastrowid
+    return web.json_response({"id": row, "name": name.strip(), "token": token}, status=201)
+
+
+async def delete_token(request):
+    require_session(request)
+    with db:
+        deleted = db.execute("DELETE FROM api_tokens WHERE id=?", (int(request.match_info["id"]),)).rowcount
+    if not deleted:
+        raise web.HTTPNotFound(text="Token not found")
+    return web.json_response(token_list())
+
+
 async def live(request):
-    if request.headers.get("Origin", "").split("//")[-1] != request.host:
+    origin = request.headers.get("Origin")
+    # browsers always send Origin; scripts using a token may omit it
+    if origin is None and request.get("auth") != "token" or origin is not None and origin.split("//")[-1] != request.host:
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
@@ -520,21 +910,54 @@ async def prune():
         await asyncio.sleep(3600)
 
 
-async def main():
-    if not PASSWORD:
-        raise SystemExit("Set ADMIN_PASSWORD first")
-    await start_ssh()
+def make_app():
     app = web.Application(middlewares=[auth])
-    app.add_routes([web.get("/", index), web.get("/palette.css", palette), web.get("/api/stats", stats), web.get("/api/live", live),
+    app.add_routes([web.get("/", index), web.get("/palette.css", palette), web.get("/world.json", world),
+                    web.get("/login", login_form), web.post("/login", login), web.post("/logout", logout),
+                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
-                    web.get("/api/server", server_info), web.post("/api/server/regenerate-key", regenerate_key)])
-    runner = web.AppRunner(app)
+                    web.get("/api/server", server_info), web.post("/api/server/regenerate-key", regenerate_key),
+                    web.get("/api/tokens", list_tokens), web.post("/api/tokens", create_token),
+                    web.delete(r"/api/tokens/{id:\d+}", delete_token)])
+    return app
+
+
+async def main():
+    await start_ssh()
+    runner = web.AppRunner(make_app())
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", 8080).start()
-    print(f"SSH on :{cfg['ssh_port']}, dashboard on http://127.0.0.1:8080", flush=True)
+    await web.TCPSite(runner, DASHBOARD_HOST, DASHBOARD_PORT).start()
+    ports = ", ".join(f":{p}" for p in SSH_PORTS)
+    print(f"SSH on {ports}, dashboard on http://{DASHBOARD_HOST}:{DASHBOARD_PORT}", flush=True)
     await prune()
 
 
+def cli(
+    port: Annotated[list[int], typer.Option("--port", "-p", min=1, max=65535, show_default="2222",
+                                            help="SSH port to listen on. Repeat for several ports, e.g. -p 22 -p 2222.")] = None,
+    host: Annotated[str, typer.Option(help="Address the SSH ports bind to.")] = "0.0.0.0",
+    dashboard_host: Annotated[str, typer.Option(help="Address the dashboard binds to. Keep it private or put it behind TLS.")] = "127.0.0.1",
+    dashboard_port: Annotated[int, typer.Option(min=1, max=65535, help="Dashboard port.")] = 8080,
+    admin_password: Annotated[str, typer.Option(envvar="ADMIN_PASSWORD", show_envvar=True, prompt=True, hide_input=True,
+                                                help="Dashboard password for user 'admin'. Prefer the environment variable.")] = "",
+):
+    """Run the SSH honeypot and its dashboard."""
+    global PASSWORD, SSH_HOST, SSH_PORTS, DASHBOARD_HOST, DASHBOARD_PORT
+    ports = sorted(set(port or [2222]))
+    if len(admin_password) < 8:
+        raise typer.BadParameter("must be at least 8 characters", param_hint="--admin-password / ADMIN_PASSWORD")
+    if dashboard_port in ports:
+        raise typer.BadParameter(f"port {dashboard_port} is also an SSH port", param_hint="--dashboard-port")
+    PASSWORD, SSH_HOST, SSH_PORTS, DASHBOARD_HOST, DASHBOARD_PORT = admin_password, host, ports, dashboard_host, dashboard_port
+    try:
+        asyncio.run(main())
+    except OSError as exc:
+        typer.echo(f"Could not listen: {exc}", err=True)
+        raise typer.Exit(code=1)
+    except KeyboardInterrupt:
+        pass
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    typer.run(cli)

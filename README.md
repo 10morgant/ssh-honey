@@ -1,5 +1,50 @@
 # SSH honeypot
 
+## Running
+
+```sh
+uv sync
+ADMIN_PASSWORD='a long passphrase' uv run python main.py --port 22 --port 2222
+```
+
+Repeat `--port`/`-p` for every SSH port to listen on (default: 2222). Binding
+ports below 1024 needs root or `CAP_NET_BIND_SERVICE`; if any port cannot be
+bound, nothing is started. The dashboard is at http://127.0.0.1:8080 by
+default. Run `python main.py --help` for `--host`, `--dashboard-host` and
+`--dashboard-port`.
+
+## Dashboard access
+
+Log in as `admin` with `ADMIN_PASSWORD` (at least 8 characters; the server
+refuses to start without it). Logins use an `HttpOnly`, `SameSite=Strict`
+cookie that lasts 12 hours of inactivity and is forgotten on restart. An IP is
+locked out for 15 minutes after 5 failed logins or token checks, so behind a
+reverse proxy make sure the proxy passes the real client address or every
+visitor shares the same counter. The dashboard binds to localhost; expose it
+only through TLS (set `X-Forwarded-Proto: https` so the cookie is marked
+`Secure`).
+
+### API tokens
+
+Scripts can use the same endpoints (`/api/stats`, `/api/sessions`, `/api/settings`,
+`/api/server`, …) with a token instead of a cookie:
+
+```sh
+curl -H "Authorization: Bearer shk_..." http://127.0.0.1:8080/api/sessions?limit=10
+```
+
+Create and revoke tokens under Settings → API tokens. Only a hash is stored,
+so each token is shown once. Tokens can do everything the dashboard can,
+except manage tokens; that always needs a browser login.
+
+## Dashboard
+
+- **Overview**: headline numbers compared with the previous period, a connection chart, live activity, a map preview and the latest sessions.
+- **Map**: zoomable world map (scroll or pinch to zoom, drag to pan, arrow keys and +/- when focused). Select a country, by clicking it or from the list, to see its most recent requests and a link to all its sessions. Deep links look like `#/map/DE`.
+- **Statistics**: connections over time, how far attackers get, session length, time of day, day of week and rankings for countries, IPs, usernames, passwords, credential pairs, commands, SSH clients and public keys.
+- **Sessions**: filter by IP, country, time range, duration, activity (connection only, logins, commands), still connected, and text found in usernames, passwords or commands; sort by newest, longest or most commands.
+- **Settings**.
+
 ## Generate sample data
 
 Start the application once to create `honeypot.db`, then run:
@@ -13,8 +58,32 @@ The generated IP addresses are reserved for documentation. Existing records and
 settings are not changed, but sample data is not distinguished from real
 traffic in the dashboard. Use a separate database if that matters.
 
+Add `--geo` to use random real public IPs from around the world (picked from
+the GeoIP database, see below) so the map has data. The addresses are real, so
+only use it for local demos.
+
 Use `--count 1000`, `--days 30`, `--seed 42`, or `--database /path/to/honeypot.db`
 to customize generation. The database must already exist and have the
 application's schema. Running the script again appends more data. Data older
 than the configured retention period will be removed by the application.
 Run `python seed_data.py --help` for all options.
+
+## Geolocation
+
+The dashboard shows a map and per-country stats using an offline database,
+so no IP address is ever sent to a third party. Fetch it once, and again
+monthly to refresh:
+
+```
+python update_geo.py
+```
+
+This downloads [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)
+(CC BY 4.0, attribution shown in the dashboard) to `data/dbip-city-lite.mmdb`.
+Set `GEOIP_DB` to use another MaxMind-format file. Updates are picked up
+without a restart. Without the file, the map shows a hint instead.
+Lookups happen at view time, so old sessions gain locations too.
+
+Accuracy is city-level at best. Private and documentation IPs (including
+those from `seed_data.py` unless run with `--geo`) show as "Unknown". The map outline comes from
+Natural Earth via `build_world_map.py countries-110m.json world-countries.json` (writes `world.json`; sources are the `world-atlas` and `world-countries` npm packages).
