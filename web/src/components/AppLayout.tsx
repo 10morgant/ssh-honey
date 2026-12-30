@@ -19,6 +19,7 @@ import {
     IconMoon,
     IconSun,
     IconTable,
+    IconTerminal2,
     IconWorld,
 } from '@tabler/icons-react'
 import {Link, useRouterState} from '@tanstack/react-router'
@@ -32,6 +33,7 @@ const NAV = [
     {to: '/stats', label: 'Statistics', icon: IconChartPie},
     {to: '/sessions', label: 'Sessions', icon: IconTable},
     {to: '/credentials', label: 'Credentials', icon: IconKey},
+    {to: '/commands', label: 'Commands', icon: IconTerminal2},
     {to: '/settings', label: 'Settings', icon: IconAdjustmentsHorizontal},
 ] as const
 

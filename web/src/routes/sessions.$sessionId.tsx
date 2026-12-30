@@ -1,5 +1,6 @@
 import {useEffect} from 'react'
-import {Anchor, Badge, Box, Button, Code, Group, SimpleGrid, Stack, Text} from '@mantine/core'
+import {CodeHighlight} from '@mantine/code-highlight'
+import {Anchor, Badge, Box, Button, Group, SimpleGrid, Stack, Text} from '@mantine/core'
 import {useMutation, useQuery} from '@tanstack/react-query'
 import {createFileRoute, Link} from '@tanstack/react-router'
 
@@ -32,7 +33,7 @@ function Fact({label, children}: { label: string; children: React.ReactNode }) {
     )
 }
 
-function EventData({e}: { e: HoneypotEvent }) {
+function EventData({e, output}: { e: HoneypotEvent; output?: string | null }) {
     if (e.kind === 'login')
         return (
             <Text ff="monospace" fz="sm" c="dimmed">
@@ -42,9 +43,10 @@ function EventData({e}: { e: HoneypotEvent }) {
         )
     if (e.kind === 'command')
         return (
-            <Code block fz="sm" style={{whiteSpace: 'pre-wrap', wordBreak: 'break-all'}}>
-                <Text span inherit c="teal">$</Text> {e.data}
-            </Code>
+            <CodeHighlight code={output ? `$ ${e.data}\n${output}` : `$ ${e.data}`} language="bash"
+                           radius="sm" withBorder
+                           withCopyButton={false}
+                           styles={{code: {whiteSpace: 'pre-wrap', wordBreak: 'break-all'}}}/>
         )
     const dim = e.kind === 'response'
     return (
@@ -130,7 +132,7 @@ function SessionPage() {
                         <SectionCard title="Play by play" aside={<Text size="xs" c="dimmed">{events.length} events</Text>}>
                             {events.length ? (
                                 <Stack gap={0}>
-                                    {events.map((e, i) => (
+                                    {events.map((e, i) => e.kind === 'response' && events[i - 1]?.kind === 'command' ? null : (
                                         <Group key={e.id} gap="md" wrap="nowrap" align="flex-start" py={6}
                                                style={{borderTop: i && e.kind === 'request' ? '1px solid var(--sh-border)' : undefined}}>
                                             <Badge circle size="8" p={0} color={DOT[e.kind] ?? 'gray'} mt={8}
@@ -140,7 +142,10 @@ function SessionPage() {
                                             </Text>
                                             <Text size="xs" c="dimmed" w={130} mt={4}
                                                   style={{flexShrink: 0}}>{EVENT_LABELS[e.kind] ?? e.kind}</Text>
-                                            <Box flex={1} miw={0}><EventData e={e}/></Box>
+                                            <Box flex={1} miw={0}>
+                                                {/* The server logs a command's response immediately after it. */}
+                                                <EventData e={e} output={events[i + 1]?.kind === 'response' ? events[i + 1].data : undefined}/>
+                                            </Box>
                                         </Group>
                                     ))}
                                 </Stack>

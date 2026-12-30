@@ -4,6 +4,7 @@ import {api} from './client'
 import type {
     ApiToken,
     BuiltinCommands,
+    CommandList,
     CredentialList,
     Period,
     ServerInfo,
@@ -71,30 +72,35 @@ export const sessionCountriesQuery = queryOptions({
     queryFn: () => api<SessionList & { countries: SessionCountry[] }>('/api/sessions?limit=1&facets=1').then((d) => d.countries),
 })
 
-export interface CredentialFilters {
+export interface RankingFilters {
     page?: number
     q?: string
     period?: Period | 'all'
     sort?: string
 }
 
-export const CREDENTIALS_PAGE_SIZE = 20
+export const RANKING_PAGE_SIZE = 20
 
-export const credentialsQuery = ({page = 1, q = '', period = 'all', sort = 'count'}: CredentialFilters) =>
+const rankingQuery = <T>(name: 'credentials' | 'commands',
+                         {page = 1, q = '', period = 'all', sort = 'count'}: RankingFilters) =>
     queryOptions({
-        queryKey: ['credentials', {page, q, period, sort}],
+        queryKey: [name, {page, q, period, sort}],
         queryFn: () => {
             const params = new URLSearchParams({
-                limit: String(CREDENTIALS_PAGE_SIZE),
-                offset: String((page - 1) * CREDENTIALS_PAGE_SIZE),
+                limit: String(RANKING_PAGE_SIZE),
+                offset: String((page - 1) * RANKING_PAGE_SIZE),
                 period,
                 sort,
             })
             if (q) params.set('q', q)
-            return api<CredentialList>(`/api/credentials?${params}`)
+            return api<T>(`/api/${name}?${params}`)
         },
         placeholderData: keepPreviousData,
     })
+
+export const credentialsQuery = (filters: RankingFilters) => rankingQuery<CredentialList>('credentials', filters)
+
+export const commandsQuery = (filters: RankingFilters) => rankingQuery<CommandList>('commands', filters)
 
 export const builtinsQuery = queryOptions({
     queryKey: ['builtins'],

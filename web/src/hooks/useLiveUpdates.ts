@@ -25,6 +25,7 @@ export function useLiveUpdates(): LiveStatus {
                     void queryClient.invalidateQueries({queryKey: ['stats']})
                     void queryClient.invalidateQueries({queryKey: ['sessions']})
                     void queryClient.invalidateQueries({queryKey: ['credentials']})
+                    void queryClient.invalidateQueries({queryKey: ['commands']})
                 }, 1000)
             }
             socket.onclose = () => {

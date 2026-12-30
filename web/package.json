@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@mantine/charts": "^9.9.3",
+    "@mantine/code-highlight": "9.9.3",
     "@mantine/core": "^9.9.3",
     "@mantine/form": "^9.9.3",
     "@mantine/hooks": "^9.9.3",
@@ -28,6 +29,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "recharts": "^3.11.3",
+    "shiki": "^4.8.3",
     "tailwindcss": "^4.1.18"
   },
   "devDependencies": {

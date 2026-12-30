@@ -103,6 +103,7 @@ client offers. Those lists come from the SSH library the bot was built with,
 so they stay the same when it changes IP or fakes its version banner. The
 Sessions list and the API accept `hassh=`, `client=` and `pubkey=` filters, and the
 fingerprint's algorithm lists are kept in the `fingerprints` table.
+- **Commands**: every distinct command visitors tried to run, with attempts, source IPs and first and last seen; search, filter by time range and sort.
 - **Settings**.
 
 Python commands in this README run from `backend/`; tests: `uv run python -m unittest discover -s tests`.

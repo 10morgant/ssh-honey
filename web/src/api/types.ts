@@ -131,6 +131,22 @@ export interface CredentialList {
     pairs: CredentialPair[]
 }
 
+export interface CommandCount {
+    command: string
+    n: number
+    ips: number
+    first_seen: number
+    last_seen: number
+}
+
+export interface CommandList {
+    total: number
+    attempts: number
+    limit: number
+    offset: number
+    commands: CommandCount[]
+}
+
 export interface BuiltinCommands {
     user: string
     commands: { command: string; output: string }[]

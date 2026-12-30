@@ -827,8 +827,8 @@ CREDENTIAL_SORTS = {"count": "n DESC, username, password", "last": "last_seen DE
                     "password": "password, username"}
 
 
-async def credentials(request):
-    """Every username and password pair tried, with how often it was seen."""
+def ranking_query(request, kind, columns, sorts):
+    """Parse the paging, sort, period and search parameters of a ranking of `kind` events."""
     q = request.query
     try:
         limit = min(max(int(q.get("limit", 25)), 1), 200)
@@ -836,9 +836,9 @@ async def credentials(request):
     except ValueError:
         raise web.HTTPBadRequest(text="limit and offset must be numbers")
     sort = q.get("sort", "count")
-    if sort not in CREDENTIAL_SORTS:
+    if sort not in sorts:
         raise web.HTTPBadRequest(text="Unknown sort")
-    clauses, args = ["kind='login'"], []
+    clauses, args = ["kind=?"], [kind]
     if period := q.get("period", "all"):
         if period != "all":
             if period not in PERIODS:
@@ -846,17 +846,37 @@ async def credentials(request):
             clauses.append("time>=?")
             args.append(time.time() - PERIODS[period][0])
     if text := q.get("q", "").strip():
-        clauses.append("(username LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\')")
+        clauses.append("(" + " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in columns) + ")")
         like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        args.extend([like, like])
-    where = " AND ".join(clauses)
+        args.extend([like] * len(columns))
+    return " AND ".join(clauses), args, sorts[sort], limit, offset
+
+
+async def credentials(request):
+    """Every username and password pair tried, with how often it was seen."""
+    where, args, order, limit, offset = ranking_query(request, "login", ("username", "data"), CREDENTIAL_SORTS)
     total = query(f"SELECT COUNT(*) n FROM (SELECT 1 FROM events WHERE {where} "
                   "GROUP BY COALESCE(username,''), COALESCE(data,''))", *args)[0]["n"]
     attempts = query(f"SELECT COUNT(*) n FROM events WHERE {where}", *args)[0]["n"]
     rows = query(f"SELECT COALESCE(username,'') username, COALESCE(data,'') password, COUNT(*) n, "
                  f"COUNT(DISTINCT ip) ips, MIN(time) first_seen, MAX(time) last_seen FROM events WHERE {where} "
-                 f"GROUP BY 1, 2 ORDER BY {CREDENTIAL_SORTS[sort]} LIMIT ? OFFSET ?", *args, limit, offset)
+                 f"GROUP BY 1, 2 ORDER BY {order} LIMIT ? OFFSET ?", *args, limit, offset)
     return web.json_response({"total": total, "attempts": attempts, "limit": limit, "offset": offset, "pairs": rows})
+
+
+COMMAND_SORTS = {"count": "n DESC, command", "last": "last_seen DESC, command",
+                 "ips": "ips DESC, n DESC, command", "command": "command"}
+
+
+async def commands(request):
+    """Every command visitors tried to run, with how often it was seen."""
+    where, args, order, limit, offset = ranking_query(request, "command", ("data",), COMMAND_SORTS)
+    total = query(f"SELECT COUNT(DISTINCT COALESCE(data,'')) n FROM events WHERE {where}", *args)[0]["n"]
+    attempts = query(f"SELECT COUNT(*) n FROM events WHERE {where}", *args)[0]["n"]
+    rows = query(f"SELECT COALESCE(data,'') command, COUNT(*) n, COUNT(DISTINCT ip) ips, "
+                 f"MIN(time) first_seen, MAX(time) last_seen FROM events WHERE {where} "
+                 f"GROUP BY 1 ORDER BY {order} LIMIT ? OFFSET ?", *args, limit, offset)
+    return web.json_response({"total": total, "attempts": attempts, "limit": limit, "offset": offset, "commands": rows})
 
 
 def geo_summary(since):
@@ -1254,7 +1274,8 @@ def make_app():
     app = web.Application(middlewares=[auth])
     app.add_routes([web.get("/palette.css", palette), web.get("/world.json", world),
                     web.get("/login", login_form), web.post("/login", login), web.post("/logout", logout),
-                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/credentials", credentials), web.get("/api/live", live),
+                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/credentials", credentials), web.get("/api/commands", commands),
+                    web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
                     web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands), web.post("/api/server/regenerate-key", regenerate_key),

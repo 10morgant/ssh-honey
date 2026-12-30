@@ -137,6 +137,21 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["password"] for p in found["pairs"]], ["50%"])
         self.assertEqual((await self.client.get("/api/credentials?sort=nope")).status, 400)
 
+    async def test_commands_lists_every_command_with_counts(self):
+        await self.login()
+        now = main.time.time()
+        rows = [(1, now, "1.1.1.1", "command", "uname -a"), (2, now, "2.2.2.2", "command", "uname -a"),
+                (2, now - 400 * 86400, "2.2.2.2", "command", "ls"), (3, now, "3.3.3.3", "login", "uname")]
+        with main.db:
+            main.db.executemany("INSERT INTO events(session,time,ip,kind,data) VALUES(?,?,?,?,?)", rows)
+        body = await (await self.client.get("/api/commands")).json()
+        self.assertEqual((body["total"], body["attempts"]), (2, 3))
+        top = body["commands"][0]
+        self.assertEqual((top["command"], top["n"], top["ips"]), ("uname -a", 2, 2))
+        found = await (await self.client.get("/api/commands?q=uname&period=1y")).json()
+        self.assertEqual([c["command"] for c in found["commands"]], ["uname -a"])
+        self.assertEqual((await self.client.get("/api/commands?sort=password")).status, 400)
+
     async def test_dashboard_serves_built_app_with_route_fallback(self):
         await self.login()
         with tempfile.TemporaryDirectory() as tmp:

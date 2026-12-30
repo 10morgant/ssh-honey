@@ -3,13 +3,13 @@ import {Group, Pagination, Select, Stack, Table, Text, TextInput} from '@mantine
 import {useDebouncedValue} from '@mantine/hooks'
 import {useQuery} from '@tanstack/react-query'
 
-import {CREDENTIALS_PAGE_SIZE, credentialsQuery} from '../api/queries'
+import {credentialsQuery, RANKING_PAGE_SIZE} from '../api/queries'
 import type {Period} from '../api/types'
 import {dateTime, num} from '../lib/format'
 import {QueryState} from './QueryState'
 import {SectionCard} from './SectionCard'
 
-const PERIOD_OPTIONS = [
+export const PERIOD_OPTIONS = [
     {value: 'all', label: 'All retained history'},
     {value: '24h', label: 'Last 24 hours'},
     {value: '30d', label: 'Last 30 days'},
@@ -86,7 +86,7 @@ export function CredentialsTable() {
                                 <Text size="xs" c="dimmed" role="status">
                                     {num(total)} pairs from {num(attempts)} attempts
                                 </Text>
-                                <Pagination total={Math.ceil(total / CREDENTIALS_PAGE_SIZE)} value={page}
+                                <Pagination total={Math.ceil(total / RANKING_PAGE_SIZE)} value={page}
                                             onChange={setPage} hideWithOnePage/>
                             </Group>
                         </>
