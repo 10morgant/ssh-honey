@@ -116,6 +116,25 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.client.session.cookie_jar.clear()
         self.assertEqual((await self.client.get("/api/settings", headers=bearer)).status, 401)
 
+    async def test_credentials_lists_every_pair_with_counts(self):
+        await self.login()
+        now = main.time.time()
+        rows = [(1, now, "1.1.1.1", "root", "123456"), (1, now, "1.1.1.1", "root", "123456"),
+                (2, now, "2.2.2.2", "root", "123456"), (2, now - 400 * 86400, "2.2.2.2", "admin", "admin"),
+                (3, now, "3.3.3.3", "admin", "50%")]
+        with main.db:
+            main.db.executemany("INSERT INTO events(session,time,ip,kind,username,data) VALUES(?,?,?,'login',?,?)",
+                                [(s, t, ip, u, d) for s, t, ip, u, d in rows])
+        body = await (await self.client.get("/api/credentials")).json()
+        self.assertEqual((body["total"], body["attempts"]), (3, 5))
+        self.assertEqual(body["pairs"][0]["username"], "root")
+        self.assertEqual((body["pairs"][0]["n"], body["pairs"][0]["ips"]), (3, 2))
+        year = await (await self.client.get("/api/credentials?period=1y")).json()
+        self.assertEqual(year["total"], 2)
+        found = await (await self.client.get("/api/credentials?q=%25&limit=1")).json()  # % is literal
+        self.assertEqual([p["password"] for p in found["pairs"]], ["50%"])
+        self.assertEqual((await self.client.get("/api/credentials?sort=nope")).status, 400)
+
     async def test_session_expires(self):
         await self.login()
         for cookie in main.web_sessions:
@@ -254,7 +273,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(detail["keys"]), 1)
         self.assertEqual(detail["keys"][0]["key"], f"ssh-ed25519 {key.get_fingerprint()}")
         self.assertEqual(detail["keys"][0]["sessions"], 2)
-        by_key = await (await self.client.get(f"/api/sessions?pubkey=ssh-ed25519 {key.get_fingerprint()}")).json()
+        by_key = await (await self.client.get("/api/sessions", params={"pubkey": f"ssh-ed25519 {key.get_fingerprint()}"})).json()
         self.assertEqual(by_key["total"], 2)
         stats = await (await self.client.get("/api/stats/detail?period=24h")).json()
         self.assertEqual(stats["fingerprints"][0]["n"], 4)

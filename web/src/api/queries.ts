@@ -1,0 +1,130 @@
+import {keepPreviousData, queryOptions} from '@tanstack/react-query'
+
+import {api} from './client'
+import type {
+    ApiToken,
+    BuiltinCommands,
+    CredentialList,
+    Period,
+    ServerInfo,
+    SessionCountry,
+    SessionDetail,
+    SessionList,
+    Settings,
+    Stats,
+    StatsDetail,
+    World,
+} from './types'
+
+export const PAGE_SIZE = 25
+
+export const statsQuery = (period: Period) =>
+    queryOptions({
+        queryKey: ['stats', period],
+        queryFn: () => api<Stats>(`/api/stats?period=${period}`),
+        placeholderData: keepPreviousData,
+    })
+
+export const statsDetailQuery = (period: Period) =>
+    queryOptions({
+        queryKey: ['stats', 'detail', period],
+        queryFn: () => api<StatsDetail>(`/api/stats/detail?period=${period}&tz=${new Date().getTimezoneOffset()}`),
+        placeholderData: keepPreviousData,
+    })
+
+export interface SessionFilters {
+    page?: number
+    ip?: string
+    text?: string
+    country?: string
+    since?: string
+    activity?: string
+    /** "min-max" seconds, either side may be empty */
+    dur?: string
+    sort?: string
+    active?: boolean
+    hassh?: string
+    client?: string
+    pubkey?: string
+}
+
+export const sessionsQuery = (filters: SessionFilters) =>
+    queryOptions({
+        queryKey: ['sessions', filters],
+        queryFn: () => {
+            const {page = 1, dur, active, ...rest} = filters
+            const params = new URLSearchParams({limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE)})
+            for (const [key, value] of Object.entries(rest)) if (value) params.set(key, String(value))
+            if (dur) {
+                const [min, max] = dur.split('-')
+                if (min) params.set('min_seconds', min)
+                if (max) params.set('max_seconds', max)
+            }
+            if (active) params.set('active', '1')
+            return api<SessionList>(`/api/sessions?${params}`)
+        },
+        placeholderData: keepPreviousData,
+    })
+
+export const sessionCountriesQuery = queryOptions({
+    queryKey: ['sessions', 'countries'],
+    queryFn: () => api<SessionList & { countries: SessionCountry[] }>('/api/sessions?limit=1&facets=1').then((d) => d.countries),
+})
+
+export interface CredentialFilters {
+    page?: number
+    q?: string
+    period?: Period | 'all'
+    sort?: string
+}
+
+export const CREDENTIALS_PAGE_SIZE = 20
+
+export const credentialsQuery = ({page = 1, q = '', period = 'all', sort = 'count'}: CredentialFilters) =>
+    queryOptions({
+        queryKey: ['credentials', {page, q, period, sort}],
+        queryFn: () => {
+            const params = new URLSearchParams({
+                limit: String(CREDENTIALS_PAGE_SIZE),
+                offset: String((page - 1) * CREDENTIALS_PAGE_SIZE),
+                period,
+                sort,
+            })
+            if (q) params.set('q', q)
+            return api<CredentialList>(`/api/credentials?${params}`)
+        },
+        placeholderData: keepPreviousData,
+    })
+
+export const builtinsQuery = queryOptions({
+    queryKey: ['builtins'],
+    queryFn: () => api<BuiltinCommands>('/api/builtins'),
+})
+
+export const tokensQuery = queryOptions({
+    queryKey: ['tokens'],
+    queryFn: () => api<ApiToken[]>('/api/tokens'),
+})
+
+export const sessionQuery = (id: string) =>
+    queryOptions({
+        queryKey: ['sessions', 'detail', id],
+        queryFn: () => api<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`),
+    })
+
+export const worldQuery = queryOptions({
+    queryKey: ['world'],
+    queryFn: () => api<World>('/world.json'),
+    staleTime: Infinity,
+    gcTime: Infinity,
+})
+
+export const settingsQuery = queryOptions({
+    queryKey: ['settings'],
+    queryFn: () => api<Settings>('/api/settings'),
+})
+
+export const serverQuery = queryOptions({
+    queryKey: ['server'],
+    queryFn: () => api<ServerInfo>('/api/server'),
+})

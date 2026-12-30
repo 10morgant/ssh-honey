@@ -812,6 +812,43 @@ async def stats_detail(request):
     })
 
 
+CREDENTIAL_SORTS = {"count": "n DESC, username, password", "last": "last_seen DESC, username, password",
+                    "ips": "ips DESC, n DESC, username, password", "username": "username, password",
+                    "password": "password, username"}
+
+
+async def credentials(request):
+    """Every username and password pair tried, with how often it was seen."""
+    q = request.query
+    try:
+        limit = min(max(int(q.get("limit", 25)), 1), 200)
+        offset = max(int(q.get("offset", 0)), 0)
+    except ValueError:
+        raise web.HTTPBadRequest(text="limit and offset must be numbers")
+    sort = q.get("sort", "count")
+    if sort not in CREDENTIAL_SORTS:
+        raise web.HTTPBadRequest(text="Unknown sort")
+    clauses, args = ["kind='login'"], []
+    if period := q.get("period", "all"):
+        if period != "all":
+            if period not in PERIODS:
+                raise web.HTTPBadRequest(text="period must be 24h, 30d, 1y, or all")
+            clauses.append("time>=?")
+            args.append(time.time() - PERIODS[period][0])
+    if text := q.get("q", "").strip():
+        clauses.append("(username LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\')")
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        args.extend([like, like])
+    where = " AND ".join(clauses)
+    total = query(f"SELECT COUNT(*) n FROM (SELECT 1 FROM events WHERE {where} "
+                  "GROUP BY COALESCE(username,''), COALESCE(data,''))", *args)[0]["n"]
+    attempts = query(f"SELECT COUNT(*) n FROM events WHERE {where}", *args)[0]["n"]
+    rows = query(f"SELECT COALESCE(username,'') username, COALESCE(data,'') password, COUNT(*) n, "
+                 f"COUNT(DISTINCT ip) ips, MIN(time) first_seen, MAX(time) last_seen FROM events WHERE {where} "
+                 f"GROUP BY 1, 2 ORDER BY {CREDENTIAL_SORTS[sort]} LIMIT ? OFFSET ?", *args, limit, offset)
+    return web.json_response({"total": total, "attempts": attempts, "limit": limit, "offset": offset, "pairs": rows})
+
+
 def geo_summary(since):
     """Connections per country and per map location, from source IPs seen since `since`."""
     geo.status()  # picks up a freshly downloaded database
@@ -1207,7 +1244,7 @@ def make_app():
     app = web.Application(middlewares=[auth])
     app.add_routes([web.get("/", index), web.get("/palette.css", palette), web.get("/world.json", world),
                     web.get("/login", login_form), web.post("/login", login), web.post("/logout", logout),
-                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/live", live),
+                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/credentials", credentials), web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
                     web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands), web.post("/api/server/regenerate-key", regenerate_key),
@@ -1231,7 +1268,7 @@ def cli(
     port: Annotated[list[int], typer.Option("--port", "-p", min=1, max=65535, show_default="2222",
                                             help="SSH port to listen on. Repeat for several ports, e.g. -p 22 -p 2222.")] = None,
     host: Annotated[str, typer.Option(help="Address the SSH ports bind to.")] = "0.0.0.0",
-    dashboard_host: Annotated[str, typer.Option(help="Address the dashboard binds to. Keep it private or put it behind TLS.")] = "127.0.0.1",
+    dashboard_host: Annotated[str, typer.Option(help="Address the dashboard binds to. Keep it private or put it behind TLS.")] = "0.0.0.0",
     dashboard_port: Annotated[int, typer.Option(min=1, max=65535, help="Dashboard port.")] = 8080,
     admin_password: Annotated[str, typer.Option(envvar="ADMIN_PASSWORD", show_envvar=True, prompt=True, hide_input=True,
                                                 help="Dashboard password for user 'admin'. Prefer the environment variable.")] = "",

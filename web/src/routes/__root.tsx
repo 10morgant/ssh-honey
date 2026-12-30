@@ -1,29 +1,39 @@
-import { Outlet, createRootRoute } from '@tanstack/react-router'
+import {MantineProvider} from '@mantine/core'
+import {ModalsProvider} from '@mantine/modals'
+import {TanStackDevtools} from '@tanstack/react-devtools'
+import type {QueryClient} from '@tanstack/react-query'
+import {createRootRouteWithContext, Outlet} from '@tanstack/react-router'
+import {TanStackRouterDevtoolsPanel} from '@tanstack/react-router-devtools'
 
-import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
-import { TanStackDevtools } from '@tanstack/react-devtools'
+import {AppLayout} from '../components/AppLayout'
+import queryDevtools from '../integrations/tanstack-query/devtools'
+import {colorSchemeManager, cssVariablesResolver, theme} from '../theme'
 
+import '@mantine/core/styles.css'
+import '@mantine/charts/styles.css'
 import '../styles.css'
 
-export const Route = createRootRoute({
-  component: RootComponent,
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+    component: RootComponent,
 })
 
 function RootComponent() {
-  return (
-    <>
-      <Outlet />
-      <TanStackDevtools
-        config={{
-          position: 'bottom-right',
-        }}
-        plugins={[
-          {
-            name: 'TanStack Router',
-            render: <TanStackRouterDevtoolsPanel />,
-          },
-        ]}
-      />
-    </>
-  )
+    return (
+        <MantineProvider
+            theme={theme}
+            cssVariablesResolver={cssVariablesResolver}
+            colorSchemeManager={colorSchemeManager}
+            defaultColorScheme="auto"
+        >
+            <ModalsProvider>
+                <AppLayout>
+                    <Outlet/>
+                </AppLayout>
+            </ModalsProvider>
+            <TanStackDevtools
+                config={{position: 'bottom-right'}}
+                plugins={[{name: 'TanStack Router', render: <TanStackRouterDevtoolsPanel/>}, queryDevtools]}
+            />
+        </MantineProvider>
+    )
 }

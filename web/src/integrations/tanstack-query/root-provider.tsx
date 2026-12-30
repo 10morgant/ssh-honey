@@ -1,10 +1,13 @@
-import { QueryClient } from '@tanstack/react-query'
+import {QueryClient} from '@tanstack/react-query'
 
 export function getContext() {
-  const queryClient = new QueryClient()
+    // live updates invalidate stale data, so avoid refetching on every navigation
+    const queryClient = new QueryClient({defaultOptions: {queries: {staleTime: 10_000, retry: 1}}})
 
-  return {
-    queryClient,
-  }
+    return {
+        queryClient,
+    }
 }
-export default function TanstackQueryProvider() {}
+
+export default function TanstackQueryProvider() {
+}

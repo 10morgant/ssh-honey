@@ -4,7 +4,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>web</title>
+    <title>SSH Honey</title>
+    <script>
+      // apply the saved theme before first paint
+      const theme = localStorage.getItem('theme')
+      const dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+      document.documentElement.setAttribute('data-mantine-color-scheme', dark ? 'dark' : 'light')
+    </script>
   </head>
   <body>
     <div id="app"></div>

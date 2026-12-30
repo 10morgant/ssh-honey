@@ -2,12 +2,16 @@ Welcome to your new TanStack Start app!
 
 # Getting Started
 
-To run this application:
+This is the React (Mantine + TanStack Router/Query) version of the SSH Honey dashboard. Start the Python backend from the repository root, then the dev server:
 
 ```bash
+ADMIN_PASSWORD=change-me-please uv run main.py
+cd web
 bun install
 bun --bun run dev
 ```
+
+Open http://localhost:3000. API, websocket and login requests are proxied to `http://127.0.0.1:8080`; set `API_URL` to use another backend.
 
 # Building For Production
 
