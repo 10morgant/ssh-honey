@@ -114,8 +114,15 @@ def query(sql, *args):
     return [dict(r) for r in db.execute(sql, args)]
 
 
+CONSOLE_KINDS = {"connect", "client", "login", "pubkey", "auth", "command", "disconnect"}
+
+
 def log(session, ip, kind, data="", username=""):
     event = dict(session=session, time=time.time(), ip=ip, kind=kind, username=username, data=data[:1024])
+    if kind in CONSOLE_KINDS:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(event["time"]))
+        who = f" {username}" if username else ""
+        print(f"{stamp} #{session} {ip}{who} {kind} {data[:200]!r}" if data else f"{stamp} #{session} {ip}{who} {kind}", flush=True)
     with db:
         db.execute("INSERT INTO events(session,time,ip,kind,username,data) "
                    "VALUES(:session,:time,:ip,:kind,:username,:data)", event)
