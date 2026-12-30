@@ -1,5 +1,7 @@
 import asyncio
 import sqlite3
+import tempfile
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -134,6 +136,19 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         found = await (await self.client.get("/api/credentials?q=%25&limit=1")).json()  # % is literal
         self.assertEqual([p["password"] for p in found["pairs"]], ["50%"])
         self.assertEqual((await self.client.get("/api/credentials?sort=nope")).status, 400)
+
+    async def test_dashboard_serves_built_app_with_route_fallback(self):
+        await self.login()
+        with tempfile.TemporaryDirectory() as tmp:
+            web_dir = Path(tmp)
+            (web_dir / "assets").mkdir()
+            (web_dir / "index.html").write_text("<p>app</p>")
+            (web_dir / "assets" / "a.js").write_text("js")
+            with mock.patch.object(main, "WEB", web_dir):
+                self.assertEqual(await (await self.client.get("/sessions/7")).text(), "<p>app</p>")
+                self.assertEqual(await (await self.client.get("/assets/a.js")).text(), "js")
+                self.assertEqual((await self.client.get("/api/nope")).status, 404)
+                self.assertEqual(await (await self.client.get("/..%2fsecret")).text(), "<p>app</p>")
 
     async def test_session_expires(self):
         await self.login()

@@ -3,9 +3,15 @@
 ## Running
 
 ```sh
+cd web && bun install && bun run build && cd ../backend
 uv sync
 ADMIN_PASSWORD='a long passphrase' uv run python main.py --port 22 --port 2222
 ```
+
+The Python server lives in `backend/` and the dashboard (React) in `web/`. The server
+serves `web/dist`; set `WEB_DIR` to use another build. For frontend work, run
+`bun run dev` in `web/` (port 3000, proxies to the server on 8080). The Docker image
+builds the dashboard in its own bun stage.
 
 Repeat `--port`/`-p` for every SSH port to listen on (default: 2222). If any
 port cannot be bound, nothing is started. The dashboard is at
@@ -38,14 +44,14 @@ read-only filesystem; it listens on 22 and 2222 inside, and `docker-compose.yml`
 host ports 22 and 2222 to the same container ports so the dashboard shows the port that was hit (add a
 matching `--port` in the Dockerfile `CMD` and a compose line for more ports). Move the host's
 real sshd off port 22 first. The dashboard is published on 127.0.0.1:8080 only.
-Database, host keys and the GeoIP file are stored on the host in `./data`
+Database, host keys and the GeoIP file are stored on the host in `./backend/data`
 (change it with `DATA_DIR` in `.env`). The container runs as uid/gid
 1000:1000 so it can write to that directory; if `id -u` and `id -g` print
 something else, set `PUID` and `PGID` in `.env`, or `chown` the directory to
-match. If you run Compose as root (a fresh VPS, say), Docker creates `./data`
-owned by root: either `chown 1000:1000 data` before starting, or set
+match. If you run Compose as root (a fresh VPS, say), Docker creates `./backend/data`
+owned by root: either `chown 1000:1000 backend/data` before starting, or set
 `PUID=0`/`PGID=0` to run as root inside the container (capabilities are
-dropped and the filesystem is read-only either way). Because `./data` is also where
+dropped and the filesystem is read-only either way). Because `./backend/data` is also where
 `download_dbs.py` writes by default, running it on the host is enough for the
 container to pick up the IP data files. Seed demo data with
 `docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`
@@ -98,6 +104,8 @@ so they stay the same when it changes IP or fakes its version banner. The
 Sessions list and the API accept `hassh=`, `client=` and `pubkey=` filters, and the
 fingerprint's algorithm lists are kept in the `fingerprints` table.
 - **Settings**.
+
+Python commands in this README run from `backend/`; tests: `uv run python -m unittest discover -s tests`.
 
 ## Generate sample data
 

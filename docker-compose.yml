@@ -16,10 +16,10 @@ services:
       - "22:22"
       - "2222:2222"
       # dashboard: localhost only; reach it through an SSH tunnel or a TLS reverse proxy
-      - "127.0.0.1:8080:8080"
+      - "0.0.0.0:8080:8080"
     volumes:
       # honeypot.db, host keys and the IP data files (download_dbs.py), stored on the host
-      - ${DATA_DIR:-./data}:/data
+      - ${DATA_DIR:-./backend/data}:/data
     read_only: true
     tmpfs:
       - /tmp

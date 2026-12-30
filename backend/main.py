@@ -17,6 +17,7 @@ import geo
 
 BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR") or BASE)  # database and host keys
+WEB = Path(os.environ.get("WEB_DIR") or BASE.parent / "web" / "dist")  # built dashboard (bun run build in web/)
 DATA.mkdir(parents=True, exist_ok=True)
 if not os.access(DATA, os.W_OK):
     raise SystemExit(f"{DATA} is not writable by uid {os.getuid()}; the database and host keys are stored there. "
@@ -674,7 +675,16 @@ async def logout(request):
 
 
 async def index(request):
-    return web.FileResponse(BASE / "index.html")
+    """The built dashboard. Unknown non-API paths get index.html so client-side routes survive a reload."""
+    if request.path.startswith("/api/"):
+        raise web.HTTPNotFound()
+    page = WEB / "index.html"
+    if not page.is_file():
+        return web.FileResponse(BASE / "index.html")  # legacy dashboard until the web app is built
+    target = (WEB / request.path.lstrip("/")).resolve()
+    if target.is_file() and target.is_relative_to(WEB.resolve()):
+        return web.FileResponse(target)
+    return web.FileResponse(page)
 
 
 async def palette(request):
@@ -1242,14 +1252,15 @@ async def prune():
 
 def make_app():
     app = web.Application(middlewares=[auth])
-    app.add_routes([web.get("/", index), web.get("/palette.css", palette), web.get("/world.json", world),
+    app.add_routes([web.get("/palette.css", palette), web.get("/world.json", world),
                     web.get("/login", login_form), web.post("/login", login), web.post("/logout", logout),
                     web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/credentials", credentials), web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
                     web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands), web.post("/api/server/regenerate-key", regenerate_key),
                     web.get("/api/tokens", list_tokens), web.post("/api/tokens", create_token),
-                    web.delete(r"/api/tokens/{id:\d+}", delete_token)])
+                    web.delete(r"/api/tokens/{id:\d+}", delete_token),
+                    web.get("/{tail:.*}", index)])  # last: everything else is the dashboard
     return app
 
 
