@@ -18,7 +18,8 @@ BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR") or BASE)  # database and host keys
 DATA.mkdir(parents=True, exist_ok=True)
 if not os.access(DATA, os.W_OK):
-    raise SystemExit(f"{DATA} is not writable by uid {os.getuid()}; the database and host keys are stored there")
+    raise SystemExit(f"{DATA} is not writable by uid {os.getuid()}; the database and host keys are stored there. "
+                     f"chown the host directory to uid {os.getuid()}, or set PUID/PGID to its owner (0 if root)")
 # filled in from the command line by cli()
 PASSWORD = ""
 SSH_HOST, SSH_PORTS = "0.0.0.0", [2222]

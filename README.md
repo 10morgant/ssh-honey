@@ -41,7 +41,10 @@ Database, host keys and the GeoIP file are stored on the host in `./data`
 (change it with `DATA_DIR` in `.env`). The container runs as uid/gid
 1000:1000 so it can write to that directory; if `id -u` and `id -g` print
 something else, set `PUID` and `PGID` in `.env`, or `chown` the directory to
-match. Because `./data` is also where
+match. If you run Compose as root (a fresh VPS, say), Docker creates `./data`
+owned by root: either `chown 1000:1000 data` before starting, or set
+`PUID=0`/`PGID=0` to run as root inside the container (capabilities are
+dropped and the filesystem is read-only either way). Because `./data` is also where
 `update_geo.py` writes by default, running it on the host is enough for the
 container to pick up the GeoIP file. Seed demo data with
 `docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`
