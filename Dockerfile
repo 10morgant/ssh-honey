@@ -19,4 +19,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login', timeout=4)" || exit 1
 
 ENTRYPOINT ["python", "main.py", "--dashboard-host", "0.0.0.0"]
-CMD ["--port", "2222"]
+CMD ["--port", "22","--port", "2222"]
