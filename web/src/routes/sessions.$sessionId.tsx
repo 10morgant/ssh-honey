@@ -43,7 +43,7 @@ function EventData({e, output}: { e: HoneypotEvent; output?: string | null }) {
         )
     if (e.kind === 'command')
         return (
-            <CodeHighlight code={output ? `$ ${e.data}\n${output}` : `$ ${e.data}`} language="bash"
+            <CodeHighlight code={output ? `${e.data}\n${output}` : `$ ${e.data}`} language="zsh"
                            radius="sm" withBorder
                            withCopyButton={false}
                            styles={{code: {whiteSpace: 'pre-wrap', wordBreak: 'break-all'}}}/>

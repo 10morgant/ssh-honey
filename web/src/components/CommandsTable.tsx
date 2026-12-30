@@ -7,8 +7,10 @@ import {commandsQuery, RANKING_PAGE_SIZE} from '../api/queries'
 import type {Period} from '../api/types'
 import {dateTime, num} from '../lib/format'
 import {PERIOD_OPTIONS} from './CredentialsTable'
+import {PageSizeSelect} from './PageSizeSelect'
 import {QueryState} from './QueryState'
 import {SectionCard} from './SectionCard'
+import {CodeHighlight} from "@mantine/code-highlight";
 
 const SORT_OPTIONS = [
     {value: 'count', label: 'Most attempts'},
@@ -24,9 +26,10 @@ export function CommandsTable() {
     const [period, setPeriod] = useState<Period | 'all'>('all')
     const [sort, setSort] = useState('count')
     const [page, setPage] = useState(1)
-    const query = useQuery(commandsQuery({page, q, period, sort}))
+    const [size, setSize] = useState(RANKING_PAGE_SIZE)
+    const query = useQuery(commandsQuery({page, size, q, period, sort}))
 
-    useEffect(() => setPage(1), [q, period, sort])
+    useEffect(() => setPage(1), [q, period, sort, size])
 
     return (
         <SectionCard title="All commands">
@@ -59,7 +62,16 @@ export function CommandsTable() {
                                                 <Table.Tr key={c.command}>
                                                     <Table.Td ff="monospace" fz="xs" w="55%"
                                                               style={{whiteSpace: 'pre-wrap', wordBreak: 'break-all'}}>
-                                                        {c.command || <Text span c="dimmed" fs="italic" inherit>(blank)</Text>}
+                                                        {/*{c.command || <Text span c="dimmed" fs="italic" inherit>(blank)</Text>}*/}
+                                                        <CodeHighlight code={c.command || '(blank)'} language="zsh"
+                                                                       radius="sm" withBorder
+                                                                       withCopyButton={false}
+                                                                       styles={{
+                                                                           code: {
+                                                                               whiteSpace: 'pre-wrap',
+                                                                               wordBreak: 'break-all'
+                                                                           }
+                                                                       }}/>
                                                     </Table.Td>
                                                     <Table.Td ff="monospace" fz="xs" ta="right">{num(c.n)}</Table.Td>
                                                     <Table.Td ff="monospace" fz="xs" ta="right">{num(c.ips)}</Table.Td>
@@ -77,8 +89,11 @@ export function CommandsTable() {
                                 <Text size="xs" c="dimmed" role="status">
                                     {num(total)} unique commands from {num(attempts)} attempts
                                 </Text>
-                                <Pagination total={Math.ceil(total / RANKING_PAGE_SIZE)} value={page}
-                                            onChange={setPage} hideWithOnePage/>
+                                <Group>
+                                    <PageSizeSelect value={size} defaultSize={RANKING_PAGE_SIZE} onChange={setSize}/>
+                                    <Pagination total={Math.ceil(total / size)} value={page}
+                                                onChange={setPage} hideWithOnePage/>
+                                </Group>
                             </Group>
                         </>
                     )}

@@ -35,6 +35,7 @@ export const statsDetailQuery = (period: Period) =>
 
 export interface SessionFilters {
     page?: number
+    size?: number
     ip?: string
     text?: string
     country?: string
@@ -53,8 +54,8 @@ export const sessionsQuery = (filters: SessionFilters) =>
     queryOptions({
         queryKey: ['sessions', filters],
         queryFn: () => {
-            const {page = 1, dur, active, ...rest} = filters
-            const params = new URLSearchParams({limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE)})
+            const {page = 1, size = PAGE_SIZE, dur, active, ...rest} = filters
+            const params = new URLSearchParams({limit: String(size), offset: String((page - 1) * size)})
             for (const [key, value] of Object.entries(rest)) if (value) params.set(key, String(value))
             if (dur) {
                 const [min, max] = dur.split('-')
@@ -74,6 +75,7 @@ export const sessionCountriesQuery = queryOptions({
 
 export interface RankingFilters {
     page?: number
+    size?: number
     q?: string
     period?: Period | 'all'
     sort?: string
@@ -82,13 +84,13 @@ export interface RankingFilters {
 export const RANKING_PAGE_SIZE = 20
 
 const rankingQuery = <T>(name: 'credentials' | 'commands',
-                         {page = 1, q = '', period = 'all', sort = 'count'}: RankingFilters) =>
+                         {page = 1, q = '', period = 'all', sort = 'count', size = RANKING_PAGE_SIZE}: RankingFilters) =>
     queryOptions({
-        queryKey: [name, {page, q, period, sort}],
+        queryKey: [name, {page, size, q, period, sort}],
         queryFn: () => {
             const params = new URLSearchParams({
-                limit: String(RANKING_PAGE_SIZE),
-                offset: String((page - 1) * RANKING_PAGE_SIZE),
+                limit: String(size),
+                offset: String((page - 1) * size),
                 period,
                 sort,
             })

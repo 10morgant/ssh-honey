@@ -6,6 +6,7 @@ import {createFileRoute, useNavigate} from '@tanstack/react-router'
 
 import {PAGE_SIZE, sessionCountriesQuery, type SessionFilters, sessionsQuery} from '../api/queries'
 import {PageHeader} from '../components/PageHeader'
+import {pageSizes, PageSizeSelect} from '../components/PageSizeSelect'
 import {QueryState} from '../components/QueryState'
 import {SessionsTable} from '../components/SessionsTable'
 import {num} from '../lib/format'
@@ -43,6 +44,7 @@ const text = (value: unknown) => (value ? String(value) : undefined)
 export const Route = createFileRoute('/sessions/')({
     validateSearch: (search: Record<string, unknown>): SessionFilters => ({
         page: Number(search.page) > 1 ? Math.floor(Number(search.page)) : undefined,
+        size: Number(search.size) !== PAGE_SIZE ? pageSizes(PAGE_SIZE).find((n) => n === Number(search.size)) : undefined,
         ip: text(search.ip),
         text: text(search.text),
         country: text(search.country),
@@ -97,7 +99,7 @@ function SessionsPage() {
             ['pubkey', 'Key', search.pubkey?.split(' ')[1]?.slice(0, 19)],
         ] as const
     ).filter(([key]) => search[key])
-    const {page, sort, ...filters} = search
+    const {page, size, sort, ...filters} = search
     const filtered = Object.values(filters).some(Boolean)
 
     const countryOptions = (countries.data ?? []).map((c) => ({value: c.code, label: `${c.name} (${num(c.sessions)})`}))
@@ -139,7 +141,7 @@ function SessionsPage() {
                             </Pill>
                         ))}
                         {(filtered || sort) && (
-                            <Button variant="default" onClick={() => void navigate({search: {}})}>
+                            <Button variant="default" onClick={() => void navigate({search: {size}})}>
                                 Clear filters
                             </Button>
                         )}
@@ -152,14 +154,18 @@ function SessionsPage() {
                                     <Text size="xs" c="dimmed" role="status">
                                         {num(total)} session{total === 1 ? '' : 's'}{filtered ? ' match' : ''}
                                     </Text>
-                                    <Pagination
-                                        total={Math.ceil(total / PAGE_SIZE)}
-                                        value={page ?? 1}
-                                        onChange={(next) => void navigate({
-                                            search: (prev) => ({...prev, page: next > 1 ? next : undefined}),
-                                        })}
-                                        hideWithOnePage
-                                    />
+                                    <Group>
+                                        <PageSizeSelect value={size ?? PAGE_SIZE} defaultSize={PAGE_SIZE}
+                                                        onChange={(next) => update({size: next === PAGE_SIZE ? undefined : next})}/>
+                                        <Pagination
+                                            total={Math.ceil(total / (size ?? PAGE_SIZE))}
+                                            value={page ?? 1}
+                                            onChange={(next) => void navigate({
+                                                search: (prev) => ({...prev, page: next > 1 ? next : undefined}),
+                                            })}
+                                            hideWithOnePage
+                                        />
+                                    </Group>
                                 </Group>
                             </>
                         )}

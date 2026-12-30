@@ -6,6 +6,7 @@ import {useQuery} from '@tanstack/react-query'
 import {credentialsQuery, RANKING_PAGE_SIZE} from '../api/queries'
 import type {Period} from '../api/types'
 import {dateTime, num} from '../lib/format'
+import {PageSizeSelect} from './PageSizeSelect'
 import {QueryState} from './QueryState'
 import {SectionCard} from './SectionCard'
 
@@ -33,9 +34,10 @@ export function CredentialsTable() {
     const [period, setPeriod] = useState<Period | 'all'>('all')
     const [sort, setSort] = useState('count')
     const [page, setPage] = useState(1)
-    const query = useQuery(credentialsQuery({page, q, period, sort}))
+    const [size, setSize] = useState(RANKING_PAGE_SIZE)
+    const query = useQuery(credentialsQuery({page, size, q, period, sort}))
 
-    useEffect(() => setPage(1), [q, period, sort])
+    useEffect(() => setPage(1), [q, period, sort, size])
 
     return (
         <SectionCard title="All username and password pairs">
@@ -86,8 +88,11 @@ export function CredentialsTable() {
                                 <Text size="xs" c="dimmed" role="status">
                                     {num(total)} pairs from {num(attempts)} attempts
                                 </Text>
-                                <Pagination total={Math.ceil(total / RANKING_PAGE_SIZE)} value={page}
-                                            onChange={setPage} hideWithOnePage/>
+                                <Group>
+                                    <PageSizeSelect value={size} defaultSize={RANKING_PAGE_SIZE} onChange={setSize}/>
+                                    <Pagination total={Math.ceil(total / size)} value={page}
+                                                onChange={setPage} hideWithOnePage/>
+                                </Group>
                             </Group>
                         </>
                     )}
