@@ -34,8 +34,9 @@ docker compose up -d --build
 ```
 
 The container runs as a non-root user with all capabilities dropped and a
-read-only filesystem; it listens on 2222 inside, and `docker-compose.yml` maps
-host ports 22 and 2222 to it (add more lines for more ports). Move the host's
+read-only filesystem; it listens on 22 and 2222 inside, and `docker-compose.yml` maps
+host ports 22 and 2222 to the same container ports so the dashboard shows the port that was hit (add a
+matching `--port` in the Dockerfile `CMD` and a compose line for more ports). Move the host's
 real sshd off port 22 first. The dashboard is published on 127.0.0.1:8080 only.
 Database, host keys and the GeoIP file are stored on the host in `./data`
 (change it with `DATA_DIR` in `.env`). The container runs as uid/gid

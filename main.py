@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, ip TEXT, started REAL, ended REAL);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session INTEGER, time REAL,
   ip TEXT, kind TEXT, username TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS dashboard_sessions(key TEXT PRIMARY KEY, expires REAL);
 CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY, name TEXT, hash TEXT UNIQUE,
   created REAL, last_used REAL);
 CREATE TABLE IF NOT EXISTS fingerprints(hassh TEXT PRIMARY KEY, kex TEXT, enc TEXT, mac TEXT, cmp TEXT,
@@ -107,7 +108,7 @@ db.commit()
 cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings") if r["key"] in DEFAULTS}
 sockets, active, active_by_ip = set(), set(), Counter()
 ssh_servers = []
-web_sessions = {}   # cookie value -> expiry; cleared on restart, which simply asks for a new login
+web_sessions = {}   # hash of cookie value -> expiry; mirrored in the dashboard_sessions table
 failures = {}       # ip -> [count, locked_until]
 
 
@@ -522,14 +523,39 @@ def check_token(token):
     return rows[0]["id"]
 
 
+def session_key(cookie):
+    return hashlib.sha256(cookie.encode()).hexdigest()
+
+
+def store_session(key, expires):
+    """Keep the dashboard login in memory and in the database, so a restart does not log everyone out."""
+    web_sessions[key] = expires
+    with db:
+        db.execute("INSERT OR REPLACE INTO dashboard_sessions(key, expires) VALUES(?, ?)", (key, expires))
+
+
+def drop_session(key):
+    web_sessions.pop(key, None)
+    with db:
+        db.execute("DELETE FROM dashboard_sessions WHERE key=?", (key,))
+
+
+def load_sessions():
+    db.execute("DELETE FROM dashboard_sessions WHERE expires<?", (time.time(),))
+    web_sessions.update({r["key"]: r["expires"] for r in db.execute("SELECT key, expires FROM dashboard_sessions")})
+
+
 def session_valid(cookie):
-    expires = web_sessions.get(cookie)
+    key = session_key(cookie)
+    expires = web_sessions.get(key)
     if not expires:
         return False
-    if expires < time.time():
-        del web_sessions[cookie]
+    now = time.time()
+    if expires < now:
+        drop_session(key)
         return False
-    web_sessions[cookie] = time.time() + SESSION_SECONDS  # sliding expiry
+    if expires - now < SESSION_SECONDS - 300:  # sliding expiry, written at most every five minutes
+        store_session(key, now + SESSION_SECONDS)
     return True
 
 
@@ -555,9 +581,13 @@ async def auth(request, handler):
     if request.path in PUBLIC_PATHS:
         return await handler(request)
     ip = client_ip(request)
-    if session_valid(request.cookies.get(SESSION_COOKIE, "")):
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if session_valid(cookie):
         request["auth"] = "session"
-        return await handler(request)
+        response = await handler(request)
+        if not response.prepared:  # extend the browser cookie along with the server-side expiry
+            set_session(response, request, cookie)
+        return response
     header = request.headers.get("Authorization", "")
     if header.startswith("Bearer "):
         if wait := locked_for(ip):
@@ -630,14 +660,14 @@ async def login(request):
         return login_page(next_path, "Wrong username or password.", 401)
     failures.pop(ip, None)
     cookie = secrets.token_urlsafe(32)
-    web_sessions[cookie] = time.time() + SESSION_SECONDS
+    store_session(session_key(cookie), time.time() + SESSION_SECONDS)
     response = web.HTTPSeeOther(next_path)
     set_session(response, request, cookie)
     raise response
 
 
 async def logout(request):
-    web_sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
+    drop_session(session_key(request.cookies.get(SESSION_COOKIE, "")))
     response = web.HTTPSeeOther("/login")
     response.del_cookie(SESSION_COOKIE, path="/")
     raise response
@@ -1187,6 +1217,7 @@ def make_app():
 
 
 async def main():
+    load_sessions()
     await start_ssh()
     runner = web.AppRunner(make_app())
     await runner.setup()

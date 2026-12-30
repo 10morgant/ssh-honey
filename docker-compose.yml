@@ -10,9 +10,10 @@ services:
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env or the environment}
     ports:
-      # Docker (as root) binds the host ports; the container only listens on 2222.
+      # Docker (as root) binds the host ports. Map each to the same container port (the image
+      # listens on 22 and 2222) so sessions record the port the attacker really hit.
       # Move the host's real sshd off port 22 first. Add more lines for more ports.
-      - "22:2222"
+      - "22:22"
       - "2222:2222"
       # dashboard: localhost only; reach it through an SSH tunnel or a TLS reverse proxy
       - "127.0.0.1:8080:8080"

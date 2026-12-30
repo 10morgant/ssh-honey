@@ -18,6 +18,7 @@ def fresh_db():
     CREATE TABLE sessions(id INTEGER PRIMARY KEY, ip TEXT, started REAL, ended REAL);
     CREATE TABLE events(id INTEGER PRIMARY KEY, session INTEGER, time REAL, ip TEXT, kind TEXT, username TEXT, data TEXT);
     CREATE TABLE api_tokens(id INTEGER PRIMARY KEY, name TEXT, hash TEXT UNIQUE, created REAL, last_used REAL);
+    CREATE TABLE dashboard_sessions(key TEXT PRIMARY KEY, expires REAL);
     """)
     return db
 
