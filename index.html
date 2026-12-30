@@ -244,6 +244,22 @@
         .event.pubkey::before { background: var(--info-solid) }
         .event.forward::before { background: var(--warning-solid) }
         .cmd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto; gap: 8px; margin-bottom: 8px }
+        .chips { display: inline-flex; gap: 6px; flex-wrap: wrap }
+        .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 9px; border: 1px solid var(--border-control); border-radius: 999px; font-size: 12px }
+        .chip button { padding: 0 5px; border: 0; border-radius: 999px; background: transparent; cursor: pointer; line-height: 1.2 }
+        .chip button:hover { background: var(--surface-sunken) }
+        .traits { display: flex; flex-wrap: wrap; gap: 6px }
+        .trait { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-sunken); font-size: 12px }
+        .trait.warn { border-color: var(--warning-solid, var(--border)); background: var(--warning-bg, var(--surface-sunken)); color: var(--warning-text, inherit) }
+        .trait.ok { border-color: var(--success-solid); background: var(--success-bg, var(--surface-sunken)); color: var(--success-text) }
+        h3.sub { margin-bottom: 8px; font-size: 12px; font-weight: 650; color: var(--text-muted) }
+        .client-cell { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px }
+        .related-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; margin-top: 14px }
+        .related h3 { margin-bottom: 6px; font-size: 12px; font-weight: 650; color: var(--text-muted) }
+        .related .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
+        .related .tag { font: 11px ui-monospace, monospace }
+        .alg-line { margin-top: 6px; font-size: 12px; overflow-wrap: anywhere }
+        .card > .algs { margin-top: 14px }
         .token-form { display: flex; gap: 8px; margin-top: 14px }
         .token-form input { flex: 1; min-width: 0 }
         .token-form + .fingerprint { margin-top: 12px; user-select: all }
@@ -339,7 +355,7 @@
         "30d": {label: "30 days", date: t => new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"})},
         "1y": {label: "year", date: t => new Date(t * 1000).toLocaleDateString([], {month: "short", year: "2-digit"})}
     };
-    const blankFilters = () => ({ip: "", text: "", country: "", countryName: "", since: "", activity: "", dur: "", active: false, sort: "newest", offset: 0});
+    const blankFilters = () => ({ip: "", text: "", country: "", countryName: "", since: "", activity: "", dur: "", active: false, sort: "newest", offset: 0, hassh: "", client: "", pubkey: ""});
     const state = {period: "24h", ...blankFilters()};
     const PAGE = 25;
     let current = null;       // {render, refresh} for the active page; refresh runs on live events
@@ -362,9 +378,10 @@
             h("td", {}, s.geo ? withFlag(s.geo, where(s.geo)) : h("span", {class: "muted"}, "Unknown")),
             h("td", {class: "mono"}, fmt(s.started)),
             h("td", {class: "mono"}, duration(s)),
-            h("td", {}, activityTag(s)));
+            h("td", {}, activityTag(s)),
+            h("td", {class: "mono muted client-cell", title: s.client || ""}, s.client ? s.client.replace(/^SSH-2\.0-/, "") : "—"));
     }
-    const sessionHead = () => h("thead", {}, h("tr", {}, ...["Session", "Source IP", "Location", "Started", "Duration", "Activity"].map(t => h("th", {scope: "col"}, t))));
+    const sessionHead = () => h("thead", {}, h("tr", {}, ...["Session", "Source IP", "Location", "Started", "Duration", "Activity", "Client"].map(t => h("th", {scope: "col"}, t))));
 
     /* ---------- Shared bits ---------- */
     const periodName = () => state.period === "1y" ? "year" : periods[state.period].label;
@@ -378,6 +395,8 @@
     }
     const pageHead = (title, sub, ...actions) => h("div", {class: "page-head"}, h("div", {}, h("h1", {}, title), h("p", {}, sub)), ...actions);
     const filterIp = ip => { Object.assign(state, blankFilters(), {ip}); location.hash = "#/sessions"; };
+    const filterBy = (key, value) => { Object.assign(state, blankFilters(), {[key]: value}); location.hash = "#/sessions"; };
+    const short = fp => fp ? fp.slice(0, 12) : "";
     const plural = (n, word) => `${num(n)} ${word}${n === 1 ? "" : "s"}`;
 
     /* ---------- Map component ---------- */
@@ -577,7 +596,7 @@
     }
 
     /* ---------- Overview ---------- */
-    const kinds = {connect: "Connected", disconnect: "Disconnected", login: "Login attempt", command: "Command", client: "Client software", pubkey: "Public key offered", forward: "Port forward"};
+    const kinds = {connect: "Connected", disconnect: "Disconnected", login: "Login attempt", auth: "Logged in", command: "Command", client: "Client software", hassh: "Client fingerprint", negotiated: "Negotiated", pubkey: "Public key offered", forward: "Port forward", request: "Requested", terminal: "Terminal", env: "Environment", subsystem: "Subsystem", debug: "Debug message"};
     function deltaText(now, before, d) {
         if (!d.previous.comparable) return "Earlier period not retained";
         if (!before) return now ? `New: none in the previous ${periodName()}` : `None in this or the previous ${periodName()}`;
@@ -656,7 +675,7 @@
                 mapCard,
                 h("section", {class: "card", style: "overflow:hidden"},
                     h("div", {class: "pad", style: "padding-bottom:12px"}, h("div", {class: "section-head", style: "margin:0"}, h("h2", {}, "Latest sessions"), h("a", {href: "#/sessions"}, "View all →"))),
-                    h("div", {class: "table-wrap"}, h("table", {}, sessionHead(), h("tbody", {}, d.sessions.length ? d.sessions.map(sessionRow) : emptyRow(6, "No sessions yet."))))));
+                    h("div", {class: "table-wrap"}, h("table", {}, sessionHead(), h("tbody", {}, d.sessions.length ? d.sessions.map(sessionRow) : emptyRow(7, "No sessions yet."))))));
         }
         return {root, refresh};
     }
@@ -791,7 +810,12 @@
                 h("div", {class: "grid-eq"},
                     card("Credential pairs", ranking(x.pairs), h("p", {class: "note"}, "username : password")), card("Commands run", ranking(x.top.Commands))),
                 h("div", {class: "grid-eq"},
-                    card("SSH client software", ranking(x.top["SSH clients"])), card("Public keys offered", ranking(x.top["Public keys offered"]))));
+                    card("SSH client software", ranking(x.top["SSH clients"])), card("Public keys offered", ranking(x.top["Public keys offered"]))),
+                h("div", {class: "grid-eq"},
+                    card("Client fingerprints (HASSH)", ranking(x.fingerprints, i => h("a", {href: "#/sessions", title: i.name, onclick: e => { e.preventDefault(); filterBy("hassh", i.name); }},
+                        h("span", {class: "mono"}, short(i.name)), h("span", {class: "muted"}, ` · ${i.client || "no client string"} · ${plural(i.ips, "IP")}`))),
+                        h("p", {class: "note"}, "Same fingerprint across many IPs and banners usually means one tool or botnet.")),
+                    card("Ports hit", ranking(x.ports))));
         }
         return {root, refresh};
     }
@@ -832,8 +856,13 @@
             for (const f of [sort, since, activitySel, durSel, country]) f.el.value = "";
             sort.el.value = "newest"; reload();
         }}, "Clear filters");
-        const filtered = () => !!(state.ip || state.text || state.country || state.since || state.activity || state.dur || state.active);
-        function syncChips() { clear.hidden = !filtered(); }
+        const chips = h("span", {class: "chips"});
+        const filtered = () => !!(state.ip || state.text || state.country || state.since || state.activity || state.dur || state.active || state.hassh || state.client || state.pubkey);
+        function syncChips() {
+            clear.hidden = !filtered();
+            chips.replaceChildren(...[["hassh", "Fingerprint", short(state.hassh)], ["client", "Client", state.client], ["pubkey", "Key", state.pubkey.split(" ")[1]?.slice(0, 19) + "…"]].filter(([k]) => state[k]).map(([k, label, text]) =>
+                h("span", {class: "chip"}, `${label}: `, h("span", {class: "mono"}, text), h("button", {type: "button", "aria-label": `Remove ${label} filter`, onclick: () => { state[k] = ""; reload(); }}, "×"))));
+        }
         function fillCountries() {
             country.el.replaceChildren(h("option", {value: ""}, "All countries"),
                 ...countries.map(c => h("option", {value: c.code}, `${c.name} (${num(c.sessions)})`)));
@@ -846,13 +875,13 @@
         async function load() {
             const [min, max] = state.dur.split("-");
             const params = new URLSearchParams({limit: PAGE, offset: state.offset, sort: state.sort, facets: countries.length ? 0 : 1});
-            for (const [k, v] of Object.entries({ip: state.ip.trim(), text: state.text.trim(), country: state.country, since: state.since, activity: state.activity,
+            for (const [k, v] of Object.entries({ip: state.ip.trim(), text: state.text.trim(), country: state.country, since: state.since, activity: state.activity, hassh: state.hassh, client: state.client, pubkey: state.pubkey,
                                                 min_seconds: state.dur ? min : "", max_seconds: state.dur ? max : "", active: state.active ? 1 : ""})) if (v !== "") params.set(k, v);
             let d;
             try { d = await api(`/api/sessions?${params}`); }
-            catch (e) { tbody.replaceChildren(emptyRow(6, `Could not load sessions: ${e.message}`)); return; }
+            catch (e) { tbody.replaceChildren(emptyRow(7, `Could not load sessions: ${e.message}`)); return; }
             if (d.countries) { countries = d.countries; fillCountries(); }
-            tbody.replaceChildren(...(d.sessions.length ? d.sessions.map(sessionRow) : [emptyRow(6, filtered() ? "No sessions match these filters." : "No sessions yet.")]));
+            tbody.replaceChildren(...(d.sessions.length ? d.sessions.map(sessionRow) : [emptyRow(7, filtered() ? "No sessions match these filters." : "No sessions yet.")]));
             count.textContent = `${num(d.total)} session${d.total === 1 ? "" : "s"}${filtered() ? " match" : ""}`;
             range.textContent = d.total ? `${state.offset + 1}–${Math.min(state.offset + PAGE, d.total)} of ${num(d.total)}` : "";
             prev.disabled = state.offset === 0;
@@ -864,7 +893,7 @@
             h("section", {class: "card", style: "overflow:hidden"},
                 h("div", {class: "toolbar"}, search, text, h("span", {class: "muted", style: "margin-left:auto;font-size:12px"}, count)),
                 h("div", {class: "toolbar filters"}, country.root, since.root, activitySel.root, durSel.root, sort.root,
-                    h("label", {class: "check"}, liveBox, "Still connected"), clear),
+                    h("label", {class: "check"}, liveBox, "Still connected"), chips, clear),
                 h("div", {class: "table-wrap"}, h("table", {}, sessionHead(), tbody)),
                 h("div", {class: "pager"}, range, h("div", {}, prev, next))));
         return {root, refresh: load};
@@ -878,13 +907,17 @@
             try { d = await api(`/api/sessions/${id}`); } catch (e) { root.replaceChildren(crumb(), errorBox(e)); return; }
             const s = d.session;
             const fact = (label, value) => h("div", {class: "fact"}, h("div", {class: "label"}, label), h("div", {class: "value"}, value));
-            const kinds = {connect: "Connected", disconnect: "Disconnected", login: "Login attempt", command: "Command", client: "Client software", pubkey: "Public key offered", forward: "Port forward"};
             root.replaceChildren(crumb(),
                 h("div", {class: "page-head"}, h("div", {}, h("h1", {}, `Session #${s.id}`), h("p", {}, `From ${s.ip}`)),
                     h("button", {class: "btn danger", type: "button", onclick: () => blockIp(s.ip)}, "Block this IP")),
                 h("section", {class: "card facts"},
                     fact("Source IP", s.ip), fact("Location", s.geo ? withFlag(s.geo, where(s.geo)) : "Unknown"), fact("Started", fmt(s.started)),
-                    fact("Duration", duration(s)), fact("Login attempts", num(s.logins)), fact("Commands", num(s.commands))),
+                    fact("Duration", duration(s)), fact("Login attempts", num(s.logins)), fact("Commands", num(s.commands)),
+                    fact("Port", s.port ? String(s.port) : "Unknown"), fact("Client", s.client ? h("span", {class: "mono"}, s.client) : "Not sent"),
+                    fact("Fingerprint", s.hassh ? h("a", {class: "mono", href: "#/sessions", title: s.hassh, onclick: e => { e.preventDefault(); filterBy("hassh", s.hassh); }}, short(s.hassh)) : "Unknown"),
+                    fact("Logged in as", s.username || "Never"), fact("Terminal", s.term || "None")),
+                traitsCard(s, d),
+                relatedCard(s, d.related),
                 h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, "Play by play"), h("span", {}, `${d.events.length} events`)),
                     d.events.length ? h("div", {class: "timeline"}, d.events.map(e => h("div", {class: `event ${e.kind}`},
                         h("span", {class: "event-time"}, clock(e.time)),
@@ -894,6 +927,70 @@
                             : h("span", {class: "event-data"}, e.data || "")))) : h("p", {class: "empty"}, "No events recorded.")));
         }
         const crumb = () => h("a", {class: "crumb", href: "#/sessions"}, "← All sessions");
+        const secs = x => x < 1 ? `${Math.round(x * 1000)} ms` : `${x.toFixed(1)} s`;
+        function traitsCard(s, d) {
+            const ev = d.events, of = k => ev.filter(e => e.kind === k), first = k => of(k)[0];
+            const attempts = ev.filter(e => e.kind === "login" || e.kind === "pubkey");
+            const connect = first("connect"), neg = (first("negotiated")?.data || "").split(" ");
+            const gaps = attempts.slice(1).map((e, i) => e.time - attempts[i].time);
+            const avgGap = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
+            const users = [...new Set(of("login").map(e => e.username))], passwords = new Set(of("login").map(e => e.data));
+            const fp = d.related?.fingerprint, kexList = fp?.kex || "";
+            const chip = (text, cls = "") => h("span", {class: "trait " + cls}, text);
+            const traits = [
+                of("login").length && chip(`Password auth · ${of("login").length} attempt${of("login").length === 1 ? "" : "s"}`),
+                of("pubkey").length && chip(`Public-key auth · ${d.keys.length} key${d.keys.length === 1 ? "" : "s"}`),
+                first("auth") && chip(`Logged in as ${first("auth").username} by ${first("auth").data}`, "ok"),
+                connect && attempts.length && chip(`First attempt ${secs(attempts[0].time - connect.time)} after connecting`, attempts[0].time - connect.time < 0.5 ? "warn" : ""),
+                avgGap !== null && chip(`${secs(avgGap)} between attempts${avgGap < 1 ? " · scripted" : ""}`, avgGap < 1 ? "warn" : ""),
+                users.length > 1 && chip(`${users.length} usernames: ${users.slice(0, 6).join(", ")}${users.length > 6 ? "…" : ""}`),
+                passwords.size > 1 && chip(`${passwords.size} different passwords`),
+                of("request").some(e => e.data === "shell") && chip("Interactive shell"),
+                of("request").some(e => e.data === "exec") && chip("One-off command (exec)"),
+                s.term ? chip(`PTY ${s.term}`) : of("request").length && chip("No PTY requested", "warn"),
+                first("env") && chip(`Sent environment: ${first("env").data}`),
+                ...of("subsystem").map(e => chip(`Asked for ${e.data} subsystem`)),
+                ...of("forward").map(e => chip(`Port forward ${e.data}`, "warn")),
+                of("debug").length && chip(`${of("debug").length} debug message${of("debug").length === 1 ? "" : "s"}`),
+                kexList.includes("ext-info-c") && chip("Supports ext-info (modern client)"),
+                kexList.includes("kex-strict-c-v00@openssh.com") && chip("Strict KEX (patched for Terrapin)"),
+                kexList && !kexList.includes("kex-strict-c-v00@openssh.com") && chip("No strict KEX (old or non-OpenSSH stack)", "warn"),
+                fp && /ssh-rsa/.test(fp.host_key_algs) && !/rsa-sha2/.test(fp.host_key_algs) && chip("Only SHA-1 RSA host keys (legacy library)", "warn"),
+                fp && fp.cmp.includes("zlib") && chip("Offers compression"),
+            ].filter(Boolean);
+            const keyRow = k => { const [alg, fpr] = k.key.split(" "); return h("tr", {},
+                h("td", {class: "mono"}, alg), h("td", {class: "mono", style: "overflow-wrap:anywhere"}, fpr),
+                h("td", {}, k.sessions > 1 ? h("a", {href: "#/sessions", onclick: e => { e.preventDefault(); filterBy("pubkey", k.key); }}, `${plural(k.sessions, "session")} · ${plural(k.ips, "IP")}`) : h("span", {class: "muted"}, "Only this session")),
+                h("td", {class: "muted mono"}, fmt(k.first_seen))); };
+            return h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, "Traits")),
+                traits.length ? h("div", {class: "traits"}, traits) : h("p", {class: "muted"}, "Nothing beyond the connection itself."),
+                neg[0] ? h("p", {class: "hint", style: "margin-top:10px"}, "Negotiated: ", h("span", {class: "mono"}, `${neg[0]} · ${neg[1] || "?"} · ${neg[2] || "?"}${neg[3] && neg[3] !== "none" ? " · " + neg[3] : ""}`)) : null,
+                d.keys.length ? h("div", {style: "margin-top:14px"}, h("h3", {class: "sub"}, "Public keys offered"),
+                    h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, ["Type", "Fingerprint", "Seen", "First seen"].map(t => h("th", {scope: "col"}, t)))), h("tbody", {}, d.keys.map(keyRow))))) : null);
+        }
+        function relatedCard(s, r) {
+            const seen = g => g.first_seen === g.last_seen ? fmt(g.first_seen) : `${fmt(g.first_seen)} – ${fmt(g.last_seen)}`;
+            const links = g => g.recent.map(x => h("a", {class: "tag", href: `#/sessions/${x.id}`}, `#${x.id} · ${x.ip} · ${fmt(x.started)}`));
+            const group = (title, g, key, value, note) => h("div", {class: "related"},
+                h("h3", {}, title),
+                !g ? h("p", {class: "muted"}, "Nothing to compare: the client disconnected before sending it.")
+                : !g.sessions ? h("p", {class: "muted"}, "No other sessions.")
+                : h("div", {}, h("p", {}, h("b", {}, `${num(g.sessions)} other session${g.sessions === 1 ? "" : "s"}`), key !== "ip" ? ` from ${num(g.ips)} IP${g.ips === 1 ? "" : "s"}` : "", `, ${seen(g)}. `,
+                        h("a", {href: "#/sessions", onclick: e => { e.preventDefault(); filterBy(key, value); }}, "View all")),
+                    note, h("div", {class: "tags"}, links(g))));
+            const fp = r.fingerprint, hs = r.hassh;
+            const banners = hs?.clients?.length > 1 ? h("p", {class: "note warn"}, `This fingerprint has used ${hs.clients.length} different client strings: ${hs.clients.map(c => c.name).join(", ")}. The banner is being faked; the fingerprint is the honest signal.`) : null;
+            const algs = fp ? h("details", {class: "algs"}, h("summary", {}, "What makes up this fingerprint"),
+                [["Key exchange", fp.kex], ["Ciphers", fp.enc], ["MACs", fp.mac], ["Compression", fp.cmp], ["Host key types", fp.host_key_algs]].map(([l, v]) =>
+                    h("p", {class: "alg-line"}, h("b", {}, l + ": "), h("span", {class: "mono"}, v || "(none)")))) : null;
+            return h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, "Seen before?")),
+                h("p", {class: "hint"}, "Bots rotate IPs and fake banners, but the HASSH fingerprint (the algorithm lists their SSH library offers) usually stays the same. Matching it links one actor across addresses."),
+                h("div", {class: "related-grid"},
+                    group("Same IP", r.ip, "ip", s.ip),
+                    group("Same fingerprint", hs, "hassh", s.hassh, banners),
+                    group("Same client string", r.client, "client", s.client)),
+                algs);
+        }
         root.append(crumb());
         return {root, refresh: load};
     }

@@ -37,9 +37,15 @@ The container runs as a non-root user with all capabilities dropped and a
 read-only filesystem; it listens on 2222 inside, and `docker-compose.yml` maps
 host ports 22 and 2222 to it (add more lines for more ports). Move the host's
 real sshd off port 22 first. The dashboard is published on 127.0.0.1:8080 only.
-Database, host keys and the GeoIP file live in the `data` volume; fetch GeoIP
-with `docker compose run --rm --entrypoint python honeypot update_geo.py --target /data/dbip-city-lite.mmdb`
-and seed demo data with `docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`.
+Database, host keys and the GeoIP file are stored on the host in `./data`
+(change it with `DATA_DIR` in `.env`). The container runs as uid/gid
+1000:1000 so it can write to that directory; if `id -u` and `id -g` print
+something else, set `PUID` and `PGID` in `.env`, or `chown` the directory to
+match. Because `./data` is also where
+`update_geo.py` writes by default, running it on the host is enough for the
+container to pick up the GeoIP file. Seed demo data with
+`docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`
+or run `python seed_data.py --database data/honeypot.db` on the host.
 Attacker IPs are preserved on Linux (iptables DNAT); Docker Desktop on macOS
 and Windows shows the gateway address instead.
 
@@ -71,8 +77,22 @@ except manage tokens; that always needs a browser login.
 
 - **Overview**: headline numbers compared with the previous period, a connection chart, live activity, a map preview and the latest sessions.
 - **Map**: zoomable world map (scroll or pinch to zoom, drag to pan, arrow keys and +/- when focused). Select a country, by clicking it or from the list, to see its most recent requests and a link to all its sessions. Deep links look like `#/map/DE`.
-- **Statistics**: connections over time, how far attackers get, session length, time of day, day of week and rankings for countries, IPs, usernames, passwords, credential pairs, commands, SSH clients and public keys.
-- **Sessions**: filter by IP, country, time range, duration, activity (connection only, logins, commands), still connected, and text found in usernames, passwords or commands; sort by newest, longest or most commands.
+- **Statistics**: connections over time, how far attackers get, session length, time of day, day of week and rankings for countries, IPs, usernames, passwords, credential pairs, commands, SSH clients, public keys, client fingerprints and ports hit.
+- **Sessions**: filter by IP, country, time range, duration, activity (connection only, logins, commands), still connected, and text found in usernames, passwords or commands; sort by newest, longest or most commands. A session's page shows everything the client handed over: a "Traits" panel (auth methods, timing between attempts, PTY and environment, exec vs shell, subsystems, forwarding, protocol features such as strict KEX or ext-info, negotiated algorithms) with every public key offered and how many sessions and IPs have used the same key, plus a "Seen before?" panel linking other sessions from the same IP, the same client fingerprint and the same client string.
+
+## What is recorded per session
+
+Besides credentials and commands: the honeypot port that was hit, the client
+version string, the user it logged in as and how (password or public key), the
+terminal type and size, environment variables, subsystem requests such as
+`sftp`, local and remote port-forward requests, and debug messages.
+
+Each connection also gets a [HASSH](https://github.com/salesforce/hassh)
+fingerprint: an MD5 of the key-exchange, cipher, MAC and compression lists the
+client offers. Those lists come from the SSH library the bot was built with,
+so they stay the same when it changes IP or fakes its version banner. The
+Sessions list and the API accept `hassh=`, `client=` and `pubkey=` filters, and the
+fingerprint's algorithm lists are kept in the `fingerprints` table.
 - **Settings**.
 
 ## Generate sample data

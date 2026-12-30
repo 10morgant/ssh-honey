@@ -4,6 +4,9 @@ services:
     image: ssh-honey
     container_name: ssh-honey
     restart: unless-stopped
+    # Run as the owner of the data directory so the bind mount is writable.
+    # Set PUID/PGID in .env if your user is not 1000:1000 (see `id -u`, `id -g`).
+    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env or the environment}
     ports:
@@ -14,7 +17,8 @@ services:
       # dashboard: localhost only; reach it through an SSH tunnel or a TLS reverse proxy
       - "127.0.0.1:8080:8080"
     volumes:
-      - data:/data   # honeypot.db, host keys, dbip-city-lite.mmdb
+      # honeypot.db, host keys and dbip-city-lite.mmdb, stored on the host
+      - ${DATA_DIR:-./data}:/data
     read_only: true
     tmpfs:
       - /tmp
@@ -24,6 +28,3 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
-
-volumes:
-  data:

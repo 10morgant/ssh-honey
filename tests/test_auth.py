@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 import unittest
 from unittest import mock
@@ -168,3 +169,93 @@ class CliTests(unittest.TestCase):
         clash = self.run_cli("-p", "8080")
         self.assertNotEqual(clash.exit_code, 0)
         self.assertIn("also an SSH port", clash.output)
+
+
+class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    """Drive the honeypot with a real asyncssh client and check what gets recorded."""
+
+    async def asyncSetUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        key = main.asyncssh.generate_private_key("ssh-ed25519")
+        key.write_private_key(f"{self.tmp.name}/host.key")
+        self.patches = [mock.patch.object(main, "db", fresh_db()), mock.patch.object(main, "PASSWORD", "correct horse"),
+                        mock.patch.object(main, "web_sessions", {}), mock.patch.object(main, "SSH_HOST", "127.0.0.1"),
+                        mock.patch.object(main, "SSH_PORTS", [0]), mock.patch.object(main, "host_key_file", lambda kind=None: f"{self.tmp.name}/host.key"),
+                        mock.patch.dict(main.cfg, {"accept_after": 1, "auth_mode": "attempt", "pubkey_auth": True})]
+        for p in self.patches:
+            p.start()
+        main.db.executescript("ALTER TABLE sessions ADD COLUMN port INTEGER; ALTER TABLE sessions ADD COLUMN client TEXT;"
+                              "ALTER TABLE sessions ADD COLUMN hassh TEXT; ALTER TABLE sessions ADD COLUMN username TEXT; ALTER TABLE sessions ADD COLUMN term TEXT;"
+                              "CREATE TABLE fingerprints(hassh TEXT PRIMARY KEY, kex TEXT, enc TEXT, mac TEXT, cmp TEXT, host_key_algs TEXT, first_seen REAL);")
+        await main.start_ssh()
+        self.port = main.ssh_servers[0].sockets[0].getsockname()[1]
+        self.client = TestClient(TestServer(main.make_app()))
+        await self.client.start_server()
+        await self.client.post("/login", data={"username": "admin", "password": "correct horse"}, allow_redirects=False)
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        await main.stop_ssh()
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    async def test_session_metadata_and_related(self):
+        async with await main.asyncssh.connect("127.0.0.1", self.port, username="root", password="hunter2", known_hosts=None, client_keys=None,
+                                               client_version="EvilBot_1.0", env={"LANG": "C.UTF-8"}) as conn:
+            result = await conn.run("uname -a", term_type="xterm", term_size=(100, 30))
+            self.assertIn("Linux", result.stdout)
+            with self.assertRaises(main.asyncssh.ChannelOpenError):
+                await conn.start_sftp_client()
+        await asyncio.sleep(0.1)
+        rows = await (await self.client.get("/api/sessions")).json()
+        s = rows["sessions"][0]
+        self.assertEqual(s["port"], self.port)
+        self.assertEqual(s["client"], "SSH-2.0-EvilBot_1.0")
+        self.assertRegex(s["hassh"], r"^[0-9a-f]{32}$")
+        self.assertEqual(s["username"], "root")
+        self.assertEqual(s["term"], "xterm 100x30")
+        detail = await (await self.client.get(f"/api/sessions/{s['id']}")).json()
+        kinds = {e["kind"]: e for e in detail["events"]}
+        self.assertEqual(kinds["env"]["data"], "LANG=C.UTF-8")
+        self.assertEqual(kinds["auth"]["data"], "password")
+        self.assertEqual(kinds["subsystem"]["data"], "sftp")
+        self.assertEqual(kinds["connect"]["data"], f"port {self.port}")
+        self.assertEqual(kinds["request"]["data"], "exec")
+        self.assertRegex(kinds["negotiated"]["data"], r"^\S+sha256 \S+ \S+ none$")
+        self.assertEqual(detail["keys"], [])
+        fp = detail["related"]["fingerprint"]
+        self.assertIn("curve25519-sha256", fp["kex"])
+        self.assertEqual(detail["related"]["hassh"]["sessions"], 0)
+
+        # a second visit from "another bot" with the same library but a different banner is linked by fingerprint
+        async with await main.asyncssh.connect("127.0.0.1", self.port, username="admin", password="b", known_hosts=None, client_keys=None, client_version="OpenSSH_9.9"):
+            pass
+        await asyncio.sleep(0.1)
+        detail = await (await self.client.get(f"/api/sessions/{s['id']}")).json()
+        self.assertEqual(detail["related"]["hassh"]["sessions"], 1)
+        self.assertEqual(sorted(c["name"] for c in detail["related"]["hassh"]["clients"]), ["SSH-2.0-EvilBot_1.0", "SSH-2.0-OpenSSH_9.9"])
+        self.assertEqual(detail["related"]["client"]["sessions"], 0)
+        self.assertEqual(detail["related"]["ip"]["sessions"], 1)
+        by_fp = await (await self.client.get(f"/api/sessions?hassh={s['hassh']}")).json()
+        self.assertEqual(by_fp["total"], 2)
+        by_client = await (await self.client.get("/api/sessions?client=SSH-2.0-OpenSSH_9.9")).json()
+        self.assertEqual(by_client["total"], 1)
+        # a client offering a key: the key is listed with how widely it has been seen, and sessions can be found by it
+        key = main.asyncssh.generate_private_key("ssh-ed25519")
+        for _ in range(2):
+            async with await main.asyncssh.connect("127.0.0.1", self.port, username="git", client_keys=[key], agent_path=None, password="x", known_hosts=None):
+                pass
+        await asyncio.sleep(0.1)
+        latest = (await (await self.client.get("/api/sessions?limit=1")).json())["sessions"][0]
+        detail = await (await self.client.get(f"/api/sessions/{latest['id']}")).json()
+        self.assertEqual(len(detail["keys"]), 1)
+        self.assertEqual(detail["keys"][0]["key"], f"ssh-ed25519 {key.get_fingerprint()}")
+        self.assertEqual(detail["keys"][0]["sessions"], 2)
+        by_key = await (await self.client.get(f"/api/sessions?pubkey=ssh-ed25519 {key.get_fingerprint()}")).json()
+        self.assertEqual(by_key["total"], 2)
+        stats = await (await self.client.get("/api/stats/detail?period=24h")).json()
+        self.assertEqual(stats["fingerprints"][0]["n"], 4)
+        self.assertEqual(stats["fingerprints"][0]["ips"], 1)
+        self.assertEqual(stats["ports"], [{"name": f"port {self.port}", "n": 4}])

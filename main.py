@@ -17,6 +17,8 @@ import geo
 BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR") or BASE)  # database and host keys
 DATA.mkdir(parents=True, exist_ok=True)
+if not os.access(DATA, os.W_OK):
+    raise SystemExit(f"{DATA} is not writable by uid {os.getuid()}; the database and host keys are stored there")
 # filled in from the command line by cli()
 PASSWORD = ""
 SSH_HOST, SSH_PORTS = "0.0.0.0", [2222]
@@ -89,7 +91,16 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session INTEGER, time 
   ip TEXT, kind TEXT, username TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY, name TEXT, hash TEXT UNIQUE,
   created REAL, last_used REAL);
+CREATE TABLE IF NOT EXISTS fingerprints(hassh TEXT PRIMARY KEY, kex TEXT, enc TEXT, mac TEXT, cmp TEXT,
+  host_key_algs TEXT, first_seen REAL);
 """)
+# per-session metadata added later; older databases gain the columns on start
+for column, kind in (("port", "INTEGER"), ("client", "TEXT"), ("hassh", "TEXT"), ("username", "TEXT"), ("term", "TEXT")):
+    if column not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:
+        db.execute(f"ALTER TABLE sessions ADD COLUMN {column} {kind}")
+db.execute("CREATE INDEX IF NOT EXISTS sessions_hassh ON sessions(hassh)")
+db.execute("CREATE INDEX IF NOT EXISTS sessions_ip ON sessions(ip)")
+db.commit()
 # ignore settings that no longer exist (ssh_port moved to the command line)
 cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings") if r["key"] in DEFAULTS}
 sockets, active, active_by_ip = set(), set(), Counter()
@@ -118,12 +129,30 @@ async def push(ws, event):
         sockets.discard(ws)
 
 
+def hassh(kexinit):
+    """HASSH client fingerprint (md5 of the client's kex, cipher, mac and compression lists)."""
+    pos, lists = 17, []  # skip message type and cookie
+    for _ in range(8):
+        n = int.from_bytes(kexinit[pos:pos + 4], "big")
+        lists.append(kexinit[pos + 4:pos + 4 + n].decode("ascii", "replace"))
+        pos += 4 + n
+    kex, host_key_algs, enc, _, mac, _, cmp, _ = lists
+    digest = hashlib.md5(";".join([kex, enc, mac, cmp]).encode()).hexdigest()
+    return digest, {"kex": kex, "enc": enc, "mac": mac, "cmp": cmp, "host_key_algs": host_key_algs}
+
+
+def set_session_meta(sid, **fields):
+    with db:
+        db.execute(f"UPDATE sessions SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), sid))
+
+
 class SSH(asyncssh.SSHServer):
     sid = None
 
     def connection_made(self, conn):
         self.conn, self.tries, self.counted, self.bannered = conn, 0, False, False
         self.ip = conn.get_extra_info("peername")[0]
+        self.port = (conn.get_extra_info("sockname") or ("", None))[1]
         self.threshold = (random.randint(cfg["accept_after"], max(cfg["accept_after"], cfg["accept_after_max"]))
                           if cfg["auth_mode"] == "random" else cfg["accept_after"])
         if (self.ip in cfg["blocked_ips"] or len(active) >= cfg["max_sessions"]
@@ -131,13 +160,13 @@ class SSH(asyncssh.SSHServer):
             conn.abort()
             return
         with db:
-            self.sid = db.execute("INSERT INTO sessions(ip,started) VALUES(?,?)",
-                                  (self.ip, time.time())).lastrowid
+            self.sid = db.execute("INSERT INTO sessions(ip,started,port) VALUES(?,?,?)",
+                                  (self.ip, time.time(), self.port)).lastrowid
         active.add(self.sid)
         active_by_ip[self.ip] += 1
         self.counted = True
         conn.set_extra_info(sid=self.sid)
-        log(self.sid, self.ip, "connect")
+        log(self.sid, self.ip, "connect", f"port {self.port}" if self.port else "")
 
     def connection_lost(self, exc):
         if self.counted:
@@ -153,10 +182,46 @@ class SSH(asyncssh.SSHServer):
     def begin_auth(self, username):
         if not self.bannered:
             self.bannered = True
-            log(self.sid, self.ip, "client", str(self.conn.get_extra_info("client_version") or ""))
+            client = str(self.conn.get_extra_info("client_version") or "")
+            log(self.sid, self.ip, "client", client)
+            set_session_meta(self.sid, client=client)
+            self.fingerprint()
             if cfg["pre_login_banner"]:
                 self.conn.send_auth_banner(cfg["pre_login_banner"].replace("\n", "\r\n") + "\r\n")
         return True
+
+    def fingerprint(self):
+        raw = getattr(self.conn, "_client_kexinit", None)  # asyncssh keeps the client's KEXINIT for the exchange hash
+        if not raw:
+            return
+        try:
+            digest, algs = hassh(raw)
+        except (IndexError, ValueError):
+            return
+        with db:
+            db.execute("INSERT OR IGNORE INTO fingerprints(hassh,kex,enc,mac,cmp,host_key_algs,first_seen) "
+                       "VALUES(?,?,?,?,?,?,?)", (digest, algs["kex"], algs["enc"], algs["mac"], algs["cmp"],
+                                                 algs["host_key_algs"], time.time()))
+        set_session_meta(self.sid, hassh=digest)
+        log(self.sid, self.ip, "hassh", digest)
+        # the chosen kex is the client's first preference that we enable (RFC 4253 7.1)
+        ours = {a.decode() if isinstance(a, bytes) else a for a in getattr(self.conn, "_kex_algs", ())}
+        kex = next((a for a in algs["kex"].split(",") if a in ours), "")
+        info = self.conn.get_extra_info
+        log(self.sid, self.ip, "negotiated", " ".join(filter(None, [
+            kex, info("recv_cipher"), info("recv_mac"), info("recv_compression")])))
+
+    def auth_completed(self):
+        username = str(self.conn.get_extra_info("username") or "")[:64]
+        set_session_meta(self.sid, username=username)
+        log(self.sid, self.ip, "auth", getattr(self, "method", ""), username)
+
+    def debug_msg_received(self, msg, lang, always_display):
+        log(self.sid, self.ip, "debug", msg)
+
+    def server_requested(self, listen_host, listen_port):
+        log(self.sid, self.ip, "forward", f"remote {listen_host}:{listen_port}")
+        return False
 
     def password_auth_supported(self):
         return cfg["password_auth"] and cfg["auth_mode"] != "none"
@@ -193,6 +258,7 @@ class SSH(asyncssh.SSHServer):
         if cfg["auth_delay_ms"]:
             await asyncio.sleep(cfg["auth_delay_ms"] / 1000)
         if self.accepts(username, password):
+            self.method = "password"
             return True
         return self.refuse()
 
@@ -201,11 +267,17 @@ class SSH(asyncssh.SSHServer):
         log(self.sid, self.ip, "pubkey", f"{key.algorithm.decode()} {key.get_fingerprint()}", username[:64])
         if cfg["auth_delay_ms"]:
             await asyncio.sleep(cfg["auth_delay_ms"] / 1000)
-        return True if cfg["pubkey_accept"] and self.user_ok(username) else self.refuse()
+        if cfg["pubkey_accept"] and self.user_ok(username):
+            self.method = "publickey"
+            return True
+        return self.refuse()
 
     def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
-        log(self.sid, self.ip, "forward", f"{dest_host}:{dest_port}")
+        log(self.sid, self.ip, "forward", f"local {dest_host}:{dest_port}")
         return False
+
+    def session_requested(self):
+        return Process()
 
 
 def home(user):
@@ -242,11 +314,36 @@ def run(command, user="root"):
     return "" if cfg["unknown_command"] == "silent" else f"bash: {words[0]}: command not found\n"
 
 
+class Process(asyncssh.SSHServerProcess):
+    """Like asyncssh's process_factory wiring, but records subsystem requests (sftp) that are refused."""
+
+    def __init__(self):
+        super().__init__(shell, None, 3, False)
+
+    def subsystem_requested(self, subsystem):
+        log(self.get_extra_info("sid"), self.get_extra_info("peername")[0], "subsystem", subsystem)
+        return False
+
+
+def describe_session(process, sid, ip):
+    """Record what the client asked for: terminal, window size and environment."""
+    term = process.get_terminal_type()
+    if term:
+        width, height = process.get_terminal_size()[:2]
+        text = f"{term} {width}x{height}"
+        log(sid, ip, "terminal", text)
+        set_session_meta(sid, term=text)
+    if process.env:
+        log(sid, ip, "env", " ".join(f"{k}={v}" for k, v in sorted(process.env.items())))
+
+
 async def shell(process):
     sid, ip = process.get_extra_info("sid"), process.get_extra_info("peername")[0]
     user = (process.get_extra_info("username") or "root")[:64]
+    describe_session(process, sid, ip)
     try:
         async with asyncio.timeout(cfg["session_seconds"]):
+            log(sid, ip, "request", "exec" if process.command is not None else "shell")
             if process.command is not None:
                 log(sid, ip, "command", process.command)
                 if cfg["allow_exec"]:
@@ -578,6 +675,13 @@ async def stats_detail(request):
                 "SSH clients": top("data", "client"), "Public keys offered": top("data", "pubkey")},
         "pairs": query("SELECT username||' : '||data name, COUNT(*) n FROM events WHERE kind='login' AND time>=? "
                        "GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10", since),
+        # one HASSH = one SSH implementation and build, whatever banner or IP it uses
+        "fingerprints": query("SELECT hassh name, COUNT(*) n, COUNT(DISTINCT ip) ips, "
+                              "(SELECT client FROM sessions c WHERE c.hassh=s.hassh AND client!='' "
+                              " GROUP BY client ORDER BY COUNT(*) DESC LIMIT 1) client "
+                              "FROM sessions s WHERE hassh IS NOT NULL AND started>=? GROUP BY 1 ORDER BY 2 DESC LIMIT 10", since),
+        "ports": query("SELECT 'port '||port name, COUNT(*) n FROM sessions WHERE port IS NOT NULL AND started>=? "
+                       "GROUP BY 1 ORDER BY 2 DESC LIMIT 10", since),
     })
 
 
@@ -663,6 +767,13 @@ async def sessions(request):
     if ip := q.get("ip", "").strip():
         clauses.append("s.ip LIKE ?")
         args.append(f"%{ip}%")
+    for column in ("hassh", "client"):
+        if value := q.get(column, "").strip():
+            clauses.append(f"s.{column}=?")
+            args.append(value)
+    if key := q.get("pubkey", "").strip():
+        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind='pubkey' AND e.data=?)")
+        args.append(key)
     if q.get("commands") == "1":
         clauses.append(ACTIVITY["commands"])
     if activity := q.get("activity", ""):
@@ -670,7 +781,7 @@ async def sessions(request):
             raise web.HTTPBadRequest(text="Unknown activity")
         clauses.append(ACTIVITY[activity])
     if text := q.get("text", "").strip():
-        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command','client') "
+        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command','client','env','terminal','hassh') "
                        "AND (e.username LIKE ? ESCAPE '\\' OR e.data LIKE ? ESCAPE '\\'))")
         like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         args.extend([like, like])
@@ -707,14 +818,38 @@ async def sessions(request):
     return web.json_response(body)
 
 
+def related(s):
+    """Other sessions sharing this one's source IP, client fingerprint or client string."""
+    def group(column, value):
+        if not value:
+            return None
+        r = query(f"SELECT COUNT(*) sessions, COUNT(DISTINCT ip) ips, MIN(started) first_seen, MAX(started) last_seen "
+                  f"FROM sessions WHERE {column}=? AND id!=?", value, s["id"])[0]
+        r["recent"] = session_rows(f"WHERE s.{column}=? AND s.id!=?", (value, s["id"]), 5, 0)
+        return r
+    out = {"ip": group("ip", s["ip"]), "hassh": group("hassh", s["hassh"]), "client": group("client", s["client"])}
+    if s["hassh"]:
+        fp = query("SELECT * FROM fingerprints WHERE hassh=?", s["hassh"])
+        out["fingerprint"] = fp[0] if fp else None
+        # client strings seen with this fingerprint: one piece of software, many banners => likely a kit or rename
+        out["hassh"]["clients"] = query("SELECT client name, COUNT(*) n FROM sessions WHERE hassh=? AND client!='' "
+                                        "GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", s["hassh"])
+    return out
+
+
 async def session(request):
     sid = int(request.match_info["id"])
     rows = query(f"{SESSION_SELECT} WHERE s.id=?", sid)
     if not rows:
         raise web.HTTPNotFound(text="Session not found")
+    events = query("SELECT * FROM events WHERE session=? ORDER BY id LIMIT 500", sid)
+    # every public key this client offered, and how widely each has been seen (a shared key = the same operator)
+    keys = [query("SELECT ? key, COUNT(DISTINCT session) sessions, COUNT(DISTINCT ip) ips, MIN(time) first_seen "
+                  "FROM events WHERE kind='pubkey' AND data=?", key, key)[0]
+            for key in dict.fromkeys(e["data"] for e in events if e["kind"] == "pubkey")]
     return web.json_response({
         "session": rows[0] | {"active": sid in active, "geo": geo.lookup(rows[0]["ip"])},
-        "events": query("SELECT * FROM events WHERE session=? ORDER BY id LIMIT 500", sid)})
+        "events": events, "keys": keys, "related": related(rows[0])})
 
 
 async def get_settings(request):
@@ -789,7 +924,7 @@ async def start_ssh():
     try:
         for port in SSH_PORTS:
             ssh_servers.append(await asyncssh.create_server(
-                SSH, SSH_HOST, port, server_host_keys=[str(host_key_file())], process_factory=shell,
+                SSH, SSH_HOST, port, server_host_keys=[str(host_key_file())],
                 server_version=cfg["banner"], login_timeout=cfg["login_timeout"], **options))
     except OSError as exc:
         await stop_ssh()

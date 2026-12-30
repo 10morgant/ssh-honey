@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-DEFAULT_DATABASE = Path(__file__).resolve().parent / "honeypot.db"
+DEFAULT_DATABASE = Path(__file__).resolve().parent / "data/honeypot.db"
 USERNAMES = ("root", "admin", "ubuntu", "user", "test", "oracle", "deploy")
 PASSWORDS = ("password", "123456", "admin", "root", "ubuntu", "test", "letmein")
 COMMANDS = ("whoami", "id", "pwd", "ls", "uname -a", "hostname", "cat notes.txt")
