@@ -1,4 +1,5 @@
-import {Accordion, Code, Table, Text} from '@mantine/core'
+import {CodeHighlight} from '@mantine/code-highlight'
+import {Accordion, ScrollArea, Stack, Text} from '@mantine/core'
 import {useQuery} from '@tanstack/react-query'
 
 import {builtinsQuery} from '../api/queries'
@@ -20,26 +21,15 @@ export function BuiltinCommands() {
                     </Text>
                     <QueryState query={query}>
                         {({commands}) => (
-                            <Table.ScrollContainer minWidth={500} mah={420}>
-                                <Table verticalSpacing="xs">
-                                    <Table.Thead>
-                                        <Table.Tr>
-                                            <Table.Th>Command</Table.Th>
-                                            <Table.Th>Output</Table.Th>
-                                        </Table.Tr>
-                                    </Table.Thead>
-                                    <Table.Tbody>
-                                        {commands.map((c) => (
-                                            <Table.Tr key={c.command}>
-                                                <Table.Td ff="monospace" fz="xs" valign="top">{c.command}</Table.Td>
-                                                <Table.Td valign="top">
-                                                    <Code block fz="xs" style={{whiteSpace: 'pre-wrap'}}>{c.output}</Code>
-                                                </Table.Td>
-                                            </Table.Tr>
-                                        ))}
-                                    </Table.Tbody>
-                                </Table>
-                            </Table.ScrollContainer>
+                            <ScrollArea.Autosize mah={420} offsetScrollbars>
+                                <Stack gap="xs">
+                                    {commands.map((c) => (
+                                        <CodeHighlight key={c.command} code={`$ ${c.command}\n${c.output}`}
+                                                       language="zsh" radius="sm" withBorder withCopyButton={false}
+                                                       styles={{code: {whiteSpace: 'pre-wrap', wordBreak: 'break-all'}}}/>
+                                    ))}
+                                </Stack>
+                            </ScrollArea.Autosize>
                         )}
                     </QueryState>
                 </Accordion.Panel>

@@ -1,4 +1,5 @@
 import {useEffect} from 'react'
+import {Box} from '@mantine/core'
 import {useQuery} from '@tanstack/react-query'
 import {createFileRoute} from '@tanstack/react-router'
 
@@ -32,7 +33,10 @@ function SettingsPage() {
                 {(values) => <QueryState query={server}>{(info) => <SettingsForm settings={values}
                                                                                  server={info}/>}</QueryState>}
             </QueryState>
-            <ApiTokens/>
+            {/* the bottom padding keeps the last card clear of the floating save bar */}
+            <Box mt="md" pb={80}>
+                <ApiTokens/>
+            </Box>
         </>
     )
 }

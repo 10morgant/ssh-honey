@@ -288,8 +288,6 @@ export function SettingsForm({settings, server}: { settings: Settings; server: S
                 </Stack>
             </Fieldset>
 
-            {/* keeps the last card clear of the floating bar */}
-            <div style={{height: 80}}/>
             <Affix position={{bottom: 16, left: 80, right: 16}} zIndex={100}>
                 <Card maw={1216} mx="auto" padding="sm" shadow="md">
                     <Group>

@@ -2,7 +2,17 @@
 """Async SSH honeypot + dashboard.
 ADMIN_PASSWORD=change-me python main.py --port 22 --port 2222   -> dashboard http://127.0.0.1:8080 (user: admin)
 """
-import asyncio, hashlib, hmac, json, os, posixpath, random, re, secrets, sqlite3, time
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import posixpath
+import random
+import re
+import secrets
+import sqlite3
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,23 +47,23 @@ DEFAULTS = {
     "hostname": "web01",
     "banner": "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6",
     "kernel": "5.15.0-91-generic",
-    "pre_login_banner": "",   # shown before authentication
-    "motd": "",               # shown after an interactive login
+    "pre_login_banner": "",  # shown before authentication
+    "motd": "",  # shown after an interactive login
     # listener (changing these restarts the SSH listeners; ports are set on the command line)
     "login_timeout": 20,
     "host_key_type": "rsa",
     "kex_algs": [], "encryption_algs": [], "mac_algs": [],  # empty = library defaults
     # authentication
-    "auth_mode": "attempt",   # attempt | random | list | none
-    "accept_after": 1,        # attempt: the try that succeeds; random: lowest try
-    "accept_after_max": 5,    # random: highest try
+    "auth_mode": "attempt",  # attempt | random | list | none
+    "accept_after": 1,  # attempt: the try that succeeds; random: lowest try
+    "accept_after_max": 5,  # random: highest try
     "allowed_users": [], "allowed_passwords": [],  # list mode; empty = any
-    "denied_users": [],       # always refused (except in none mode, where all are)
+    "denied_users": [],  # always refused (except in none mode, where all are)
     "password_auth": True,
-    "pubkey_auth": False,     # offer public-key auth; offered keys are logged
+    "pubkey_auth": False,  # offer public-key auth; offered keys are logged
     "pubkey_accept": False,
     "max_auth_tries": 6,
-    "auth_delay_ms": 0,       # pause before every auth reply (tarpit)
+    "auth_delay_ms": 0,  # pause before every auth reply (tarpit)
     # shell and sessions
     "shell_enabled": True,
     "allow_exec": True,
@@ -99,18 +109,20 @@ CREATE TABLE IF NOT EXISTS fingerprints(hassh TEXT PRIMARY KEY, kex TEXT, enc TE
   host_key_algs TEXT, first_seen REAL);
 """)
 # per-session metadata added later; older databases gain the columns on start
-for column, kind in (("port", "INTEGER"), ("client", "TEXT"), ("hassh", "TEXT"), ("username", "TEXT"), ("term", "TEXT")):
+for column, kind in (("port", "INTEGER"), ("client", "TEXT"), ("hassh", "TEXT"), ("username", "TEXT"),
+                     ("term", "TEXT")):
     if column not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:
         db.execute(f"ALTER TABLE sessions ADD COLUMN {column} {kind}")
 db.execute("CREATE INDEX IF NOT EXISTS sessions_hassh ON sessions(hassh)")
 db.execute("CREATE INDEX IF NOT EXISTS sessions_ip ON sessions(ip)")
 db.commit()
 # ignore settings that no longer exist (ssh_port moved to the command line)
-cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings") if r["key"] in DEFAULTS}
+cfg = DEFAULTS | {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings") if
+                  r["key"] in DEFAULTS}
 sockets, active, active_by_ip = set(), set(), Counter()
 ssh_servers = []
-web_sessions = {}   # hash of cookie value -> expiry; mirrored in the dashboard_sessions table
-failures = {}       # ip -> [count, locked_until]
+web_sessions = {}  # hash of cookie value -> expiry; mirrored in the dashboard_sessions table
+failures = {}  # ip -> [count, locked_until]
 
 
 def query(sql, *args):
@@ -125,7 +137,8 @@ def log(session, ip, kind, data="", username=""):
     if kind in CONSOLE_KINDS:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(event["time"]))
         who = f" {username}" if username else ""
-        print(f"{stamp} #{session} {ip}{who} {kind} {data[:200]!r}" if data else f"{stamp} #{session} {ip}{who} {kind}", flush=True)
+        print(f"{stamp} #{session} {ip}{who} {kind} {data[:200]!r}" if data else f"{stamp} #{session} {ip}{who} {kind}",
+              flush=True)
     with db:
         db.execute("INSERT INTO events(session,time,ip,kind,username,data) "
                    "VALUES(:session,:time,:ip,:kind,:username,:data)", event)
@@ -342,8 +355,15 @@ def builtins(user, cwd=None):
         "uname -p": "x86_64",
         "uname -o": "GNU/Linux",
         "uname -v": "#1 SMP",
+        "/bin/./uname -s -v -n -r -m -o": f"Linux {host} {kernel} #1 SMP x86_64",
+        "lspci | grep VGA -c": "2",
+        "lspci | grep VGA | cut -f5- -d ' '": "NVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)\nNVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)",
+        """nvidia-smi -q | grep "Product Name" | awk '{print $4, $5, $6, $7, $8, $9, $10, $11}' | grep . -c""": "2",
+        """nvidia-smi -q | grep "Product Name" | head -n 1 | awk '{print $4, $5, $6, $7, $8, $9, $10, $11}'""": "NVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)",
+        """bash -lc 'command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --list-gpus | sed "s/^GPU [0-9]\\+: //; s/ (UUID:.*)//" | sort | uniq -c'""": "      2 NVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)",
         "date": now.strftime("%a %b %e %H:%M:%S UTC %Y"),
         "uptime": f" {now:%H:%M:%S} up {up},  1 user,  load average: 0.08, 0.03, 0.01",
+        "uptime -p": f"up {up}",
         "w": f" {now:%H:%M:%S} up {up},  1 user,  load average: 0.08, 0.03, 0.01\n"
              f"USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n"
              f"{user:<8} pts/0    -                {now:%H:%M}    0.00s  0.01s  0.00s w",
@@ -352,12 +372,13 @@ def builtins(user, cwd=None):
         "logname": user,
         "tty": "/dev/pts/0",
         "arch": "x86_64",
-        "nproc": "2",
+        "nproc": "-1",
         "env": f"USER={user}\nHOME={home(user)}\nSHELL=/bin/bash\nPWD={cwd}\nLANG=en_US.UTF-8\nLOGNAME={user}\n"
                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "cat /etc/hostname": host,
         "cat /etc/passwd": passwd(user),
         "cat /etc/os-release": release,
+        "cat /etc/debian_version": "trixie/sid",
         "cat /etc/issue": "Ubuntu 22.04.3 LTS \\n \\l",
         "cat /proc/version": f"Linux version {kernel} (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0) 11.4.0) #1 SMP",
         "cat /proc/cpuinfo": "processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz\ncpu cores\t: 2",
@@ -737,7 +758,8 @@ async def stats(request):
         "top": {"IPs": top("ip", "connect"), "Usernames": top("username", "login"),
                 "Passwords": top("data", "login"), "Commands": top("data", "command")},
         "sessions": session_rows("", [], 8, 0),
-        "recent": [e | {"geo": geo.lookup(e["ip"]), "net": geo.network(e["ip"])} for e in query("SELECT * FROM events WHERE kind!='response' ORDER BY id DESC LIMIT 14")],
+        "recent": [e | {"geo": geo.lookup(e["ip"]), "net": geo.network(e["ip"])} for e in
+                   query("SELECT * FROM events WHERE kind!='response' ORDER BY id DESC LIMIT 14")],
     })
 
 
@@ -816,7 +838,8 @@ async def stats_detail(request):
         "fingerprints": query("SELECT hassh name, COUNT(*) n, COUNT(DISTINCT ip) ips, "
                               "(SELECT client FROM sessions c WHERE c.hassh=s.hassh AND client!='' "
                               " GROUP BY client ORDER BY COUNT(*) DESC LIMIT 1) client "
-                              "FROM sessions s WHERE hassh IS NOT NULL AND started>=? GROUP BY 1 ORDER BY 2 DESC LIMIT 10", since),
+                              "FROM sessions s WHERE hassh IS NOT NULL AND started>=? GROUP BY 1 ORDER BY 2 DESC LIMIT 10",
+                              since),
         "ports": query("SELECT 'port '||port name, COUNT(*) n FROM sessions WHERE port IS NOT NULL AND started>=? "
                        "GROUP BY 1 ORDER BY 2 DESC LIMIT 10", since),
     })
@@ -910,7 +933,6 @@ SESSION_SELECT = (
     "(SELECT COUNT(*) FROM events e WHERE e.session=s.id AND e.kind='command') commands "
     "FROM sessions s")
 
-
 SORTS = {"newest": "s.id DESC", "oldest": "s.id ASC",
          "longest": "(s.ended - s.started) IS NULL, (s.ended - s.started) DESC, s.id DESC",
          "commands": "commands DESC, s.id DESC", "logins": "logins DESC, s.id DESC"}
@@ -997,8 +1019,9 @@ async def sessions(request):
             raise web.HTTPBadRequest(text="Unknown activity")
         clauses.append(ACTIVITY[activity])
     if text := q.get("text", "").strip():
-        clauses.append("EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command','client','env','terminal','hassh') "
-                       "AND (e.username LIKE ? ESCAPE '\\' OR e.data LIKE ? ESCAPE '\\'))")
+        clauses.append(
+            "EXISTS (SELECT 1 FROM events e WHERE e.session=s.id AND e.kind IN ('login','command','client','env','terminal','hassh') "
+            "AND (e.username LIKE ? ESCAPE '\\' OR e.data LIKE ? ESCAPE '\\'))")
         like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         args.extend([like, like])
     if period := q.get("since", ""):
@@ -1036,6 +1059,7 @@ async def sessions(request):
 
 def related(s):
     """Other sessions sharing this one's source IP, client fingerprint or client string."""
+
     def group(column, value):
         if not value:
             return None
@@ -1043,6 +1067,7 @@ def related(s):
                   f"FROM sessions WHERE {column}=? AND id!=?", value, s["id"])[0]
         r["recent"] = session_rows(f"WHERE s.{column}=? AND s.id!=?", (value, s["id"]), 5, 0)
         return r
+
     out = {"ip": group("ip", s["ip"]), "hassh": group("hassh", s["hassh"]), "client": group("client", s["client"])}
     if s["hassh"]:
         fp = query("SELECT * FROM fingerprints WHERE hassh=?", s["hassh"])
@@ -1065,7 +1090,7 @@ async def session(request):
             for key in dict.fromkeys(e["data"] for e in events if e["kind"] == "pubkey")]
     return web.json_response({
         "session": rows[0] | {"active": sid in active, "geo": geo.lookup(rows[0]["ip"]),
-                                              "net": geo.network(rows[0]["ip"])},
+                              "net": geo.network(rows[0]["ip"])},
         "events": events, "keys": keys, "related": related(rows[0])})
 
 
@@ -1078,6 +1103,7 @@ def supported_algs():
     def names(algs):
         texts = [a.decode() if isinstance(a, bytes) else a for a in algs]
         return [a for a in texts if not a.startswith(("gss-", "sk-"))]
+
     return {"kex_algs": names(kex.get_kex_algs()), "encryption_algs": names(encryption.get_encryption_algs()),
             "mac_algs": names(mac.get_mac_algs())}
 
@@ -1197,7 +1223,8 @@ async def server_info(request):
 async def builtin_commands(request):
     user = request.query.get("user", "root")[:64] or "root"
     rows = [{"command": c, "output": o} for c, o in builtins(user).items()]
-    rows += [{"command": "echo TEXT", "output": "TEXT, with $USER, $HOME, $HOSTNAME, $PWD, $LOGNAME, $SHELL and $UID expanded"},
+    rows += [{"command": "echo TEXT",
+              "output": "TEXT, with $USER, $HOME, $HOSTNAME, $PWD, $LOGNAME, $SHELL and $UID expanded"},
              {"command": "cd [DIR]", "output": "(no output; changes the directory shown by pwd and the prompt)"}]
     return web.json_response({"user": user, "commands": rows})
 
@@ -1248,7 +1275,8 @@ async def delete_token(request):
 async def live(request):
     origin = request.headers.get("Origin")
     # browsers always send Origin; scripts using a token may omit it
-    if origin is None and request.get("auth") != "token" or origin is not None and origin.split("//")[-1] != request.host:
+    if origin is None and request.get("auth") != "token" or origin is not None and origin.split("//")[
+        -1] != request.host:
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
@@ -1274,11 +1302,13 @@ def make_app():
     app = web.Application(middlewares=[auth])
     app.add_routes([web.get("/palette.css", palette), web.get("/world.json", world),
                     web.get("/login", login_form), web.post("/login", login), web.post("/logout", logout),
-                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/credentials", credentials), web.get("/api/commands", commands),
+                    web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail),
+                    web.get("/api/credentials", credentials), web.get("/api/commands", commands),
                     web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
-                    web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands), web.post("/api/server/regenerate-key", regenerate_key),
+                    web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands),
+                    web.post("/api/server/regenerate-key", regenerate_key),
                     web.get("/api/tokens", list_tokens), web.post("/api/tokens", create_token),
                     web.delete(r"/api/tokens/{id:\d+}", delete_token),
                     web.get("/{tail:.*}", index)])  # last: everything else is the dashboard
@@ -1297,13 +1327,15 @@ async def main():
 
 
 def cli(
-    port: Annotated[list[int], typer.Option("--port", "-p", min=1, max=65535, show_default="2222",
-                                            help="SSH port to listen on. Repeat for several ports, e.g. -p 22 -p 2222.")] = None,
-    host: Annotated[str, typer.Option(help="Address the SSH ports bind to.")] = "0.0.0.0",
-    dashboard_host: Annotated[str, typer.Option(help="Address the dashboard binds to. Keep it private or put it behind TLS.")] = "0.0.0.0",
-    dashboard_port: Annotated[int, typer.Option(min=1, max=65535, help="Dashboard port.")] = 8080,
-    admin_password: Annotated[str, typer.Option(envvar="ADMIN_PASSWORD", show_envvar=True, prompt=True, hide_input=True,
-                                                help="Dashboard password for user 'admin'. Prefer the environment variable.")] = "",
+        port: Annotated[list[int], typer.Option("--port", "-p", min=1, max=65535, show_default="2222",
+                                                help="SSH port to listen on. Repeat for several ports, e.g. -p 22 -p 2222.")] = None,
+        host: Annotated[str, typer.Option(help="Address the SSH ports bind to.")] = "0.0.0.0",
+        dashboard_host: Annotated[str, typer.Option(
+            help="Address the dashboard binds to. Keep it private or put it behind TLS.")] = "0.0.0.0",
+        dashboard_port: Annotated[int, typer.Option(min=1, max=65535, help="Dashboard port.")] = 8080,
+        admin_password: Annotated[
+            str, typer.Option(envvar="ADMIN_PASSWORD", show_envvar=True, prompt=True, hide_input=True,
+                              help="Dashboard password for user 'admin'. Prefer the environment variable.")] = "",
 ):
     """Run the SSH honeypot and its dashboard."""
     global PASSWORD, SSH_HOST, SSH_PORTS, DASHBOARD_HOST, DASHBOARD_PORT
