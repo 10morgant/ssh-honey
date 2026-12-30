@@ -2,8 +2,9 @@
 """Async SSH honeypot + dashboard.
 ADMIN_PASSWORD=change-me python main.py --port 22 --port 2222   -> dashboard http://127.0.0.1:8080 (user: admin)
 """
-import asyncio, hashlib, hmac, json, os, random, re, secrets, sqlite3, time
+import asyncio, hashlib, hmac, json, os, posixpath, random, re, secrets, sqlite3, time
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlsplit
@@ -292,32 +293,113 @@ def home(user):
     return "/root" if user == "root" else f"/home/{user}"
 
 
-def run(command, user="root"):
-    command = " ".join(command.split())
-    if not command:
-        return ""
-    if command in cfg["commands"]:
-        return cfg["commands"][command] + "\n"
-    words = command.split()
+def ids(user):
+    if user == "root":
+        return 0, 0
+    return 1000, 1000
+
+
+def passwd(user):
+    lines = ["root:x:0:0:root:/root:/bin/bash", "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+             "bin:x:2:2:bin:/bin:/usr/sbin/nologin", "sys:x:3:3:sys:/dev:/usr/sbin/nologin",
+             "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin", "sshd:x:110:65534::/run/sshd:/usr/sbin/nologin"]
+    if user != "root":
+        lines.append(f"{user}:x:1000:1000:{user},,,:{home(user)}:/bin/bash")
+    return "\n".join(lines)
+
+
+def tilde(path, user):
+    h = home(user)
+    return "~" + path[len(h):] if path == h or path.startswith(h + "/") else path
+
+
+def builtins(user, cwd=None):
+    """Command -> output for the commands answered from live values (user, hostname, kernel, time)."""
+    cwd = cwd or home(user)
     host, kernel = cfg["hostname"], cfg["kernel"]
-    builtin = {
+    uid, gid = ids(user)
+    now = datetime.now(timezone.utc)
+    uptime = 3 * 86400 + now.hour * 3600 + now.minute * 60
+    days, rest = divmod(uptime, 86400)
+    up = f"{days} days, {rest // 3600}:{rest % 3600 // 60:02d}"
+    release = ('PRETTY_NAME="Ubuntu 22.04.3 LTS"\nNAME="Ubuntu"\nVERSION_ID="22.04"\n'
+               'VERSION="22.04.3 LTS (Jammy Jellyfish)"\nID=ubuntu\nID_LIKE=debian')
+    return {
         "whoami": user,
-        "id": "uid=0(root) gid=0(root) groups=0(root)" if user == "root"
-              else f"uid=1000({user}) gid=1000({user}) groups=1000({user})",
-        "pwd": home(user),
+        "id": f"uid={uid}({user}) gid={gid}({user}) groups={gid}({user})",
+        "pwd": cwd,
         "hostname": host,
+        "hostname -f": host,
+        "hostname -s": host.split(".")[0],
         "uname": "Linux",
         "uname -a": f"Linux {host} {kernel} #1 SMP x86_64 GNU/Linux",
         "uname -r": kernel,
         "uname -n": host,
         "uname -s": "Linux",
         "uname -m": "x86_64",
+        "uname -p": "x86_64",
+        "uname -o": "GNU/Linux",
+        "uname -v": "#1 SMP",
+        "date": now.strftime("%a %b %e %H:%M:%S UTC %Y"),
+        "uptime": f" {now:%H:%M:%S} up {up},  1 user,  load average: 0.08, 0.03, 0.01",
+        "w": f" {now:%H:%M:%S} up {up},  1 user,  load average: 0.08, 0.03, 0.01\n"
+             f"USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n"
+             f"{user:<8} pts/0    -                {now:%H:%M}    0.00s  0.01s  0.00s w",
+        "who": f"{user}     pts/0        {now:%Y-%m-%d %H:%M}",
+        "groups": user,
+        "logname": user,
+        "tty": "/dev/pts/0",
+        "arch": "x86_64",
+        "nproc": "2",
+        "env": f"USER={user}\nHOME={home(user)}\nSHELL=/bin/bash\nPWD={cwd}\nLANG=en_US.UTF-8\nLOGNAME={user}\n"
+               "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "cat /etc/hostname": host,
+        "cat /etc/passwd": passwd(user),
+        "cat /etc/os-release": release,
+        "cat /etc/issue": "Ubuntu 22.04.3 LTS \\n \\l",
+        "cat /proc/version": f"Linux version {kernel} (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0) 11.4.0) #1 SMP",
+        "cat /proc/cpuinfo": "processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz\ncpu cores\t: 2",
+        "lsb_release -a": "No LSB modules are available.\nDistributor ID:\tUbuntu\nDescription:\tUbuntu 22.04.3 LTS\n"
+                          "Release:\t22.04\nCodename:\tjammy",
+        "free -m": "               total        used        free      shared  buff/cache   available\n"
+                   "Mem:            3935         612        2410          1         912        3050\n"
+                   "Swap:              0           0           0",
+        "df -h": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda1        40G   11G   27G  29% /\n"
+                 "tmpfs           2.0G     0  2.0G   0% /dev/shm",
+        "ps": "    PID TTY          TIME CMD\n    812 pts/0    00:00:00 bash\n    901 pts/0    00:00:00 ps",
+        "ifconfig": f"eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n"
+                    f"        inet 10.0.0.{sum(host.encode()) % 250 + 2}  netmask 255.255.255.0  broadcast 10.0.0.255",
+        "last": f"{user:<8} pts/0        -                {now:%a %b %e %H:%M}   still logged in\n\nwtmp begins {now:%a %b %e %H:%M:%S %Y}",
     }
+
+
+def run(command, user="root", state=None):
+    """Answer a command; `state` holds per-session shell state (the working directory)."""
+    state = state if state is not None else {}
+    command = " ".join(command.split())
+    if not command:
+        return ""
+    if command in cfg["commands"]:
+        return cfg["commands"][command] + "\n"
+    words = command.split()
+    cwd = state.setdefault("cwd", home(user))
+    host = cfg["hostname"]
+    uid, _ = ids(user)
+    builtin = builtins(user, cwd)
     if command in builtin:
         return builtin[command] + "\n"
     if words[0] == "echo":
-        return " ".join(words[1:]) + "\n"
+        text = " ".join(words[1:])
+        for name, value in (("$USER", user), ("${USER}", user), ("$HOME", home(user)), ("${HOME}", home(user)),
+                            ("$HOSTNAME", host), ("$PWD", cwd), ("$LOGNAME", user), ("$SHELL", "/bin/bash"),
+                            ("$UID", str(uid))):
+            text = text.replace(name, value)
+        return text + "\n"
     if words[0] == "cd":
+        target = words[1] if len(words) > 1 else home(user)
+        if target == "~" or target.startswith("~/"):
+            target = home(user) + target[1:]
+        state["cwd"] = posixpath.normpath(target if target.startswith("/") else posixpath.join(cwd, target))
         return ""
     return "" if cfg["unknown_command"] == "silent" else f"bash: {words[0]}: command not found\n"
 
@@ -364,9 +446,10 @@ async def shell(process):
                 return
             if cfg["motd"]:
                 process.stdout.write(cfg["motd"] + "\n")
-            prompt = f"{user}@{cfg['hostname']}:~{'#' if user == 'root' else '$'} "
+            state = {}
             for _ in range(cfg["max_commands"]):
-                process.stdout.write(prompt)
+                process.stdout.write(
+                    f"{user}@{cfg['hostname']}:{tilde(state.get('cwd', home(user)), user)}{'#' if user == 'root' else '$'} ")
                 try:
                     line = await asyncio.wait_for(process.stdin.readline(), cfg["idle_timeout"])
                 except (asyncssh.BreakReceived, asyncssh.SignalReceived):
@@ -382,7 +465,7 @@ async def shell(process):
                     break
                 if command:
                     log(sid, ip, "command", command)
-                    process.stdout.write(run(command, user))
+                    process.stdout.write(run(command, user, state))
     except (TimeoutError, asyncssh.Error, OSError):
         pass
     finally:
@@ -985,6 +1068,14 @@ async def server_info(request):
         "active": {"sessions": len(active), "ips": len(active_by_ip)}})
 
 
+async def builtin_commands(request):
+    user = request.query.get("user", "root")[:64] or "root"
+    rows = [{"command": c, "output": o} for c, o in builtins(user).items()]
+    rows += [{"command": "echo TEXT", "output": "TEXT, with $USER, $HOME, $HOSTNAME, $PWD, $LOGNAME, $SHELL and $UID expanded"},
+             {"command": "cd [DIR]", "output": "(no output; changes the directory shown by pwd and the prompt)"}]
+    return web.json_response({"user": user, "commands": rows})
+
+
 async def regenerate_key(request):
     require_json(request)
     path = host_key_file()
@@ -1060,7 +1151,7 @@ def make_app():
                     web.get("/api/stats", stats), web.get("/api/stats/detail", stats_detail), web.get("/api/live", live),
                     web.get("/api/sessions", sessions), web.get(r"/api/sessions/{id:\d+}", session),
                     web.get("/api/settings", get_settings), web.post("/api/settings", save_settings),
-                    web.get("/api/server", server_info), web.post("/api/server/regenerate-key", regenerate_key),
+                    web.get("/api/server", server_info), web.get("/api/builtins", builtin_commands), web.post("/api/server/regenerate-key", regenerate_key),
                     web.get("/api/tokens", list_tokens), web.post("/api/tokens", create_token),
                     web.delete(r"/api/tokens/{id:\d+}", delete_token)])
     return app

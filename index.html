@@ -1100,6 +1100,16 @@
                 h("button", {class: "btn small danger", type: "button", "aria-label": "Remove command", onclick: () => row.remove()}, "Remove"));
             return row;
         };
+        const builtinBody = h("tbody", {}), builtinBox = h("details", {class: "algs"}, h("summary", {}, "Built-in commands ", h("span", {})),
+            h("p", {class: "hint"}, "Answered automatically from the hostname, kernel and time above and the username the client logged in with (shown here as root). Output is what a client would see right now."),
+            h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Command"), h("th", {}, "Output"))), builtinBody)));
+        async function loadBuiltins() {
+            try {
+                const {commands} = await api("/api/builtins");
+                builtinBody.replaceChildren(...commands.map(c => h("tr", {}, h("td", {class: "mono"}, c.command), h("td", {}, h("pre", {class: "mono", style: "margin:0;white-space:pre-wrap"}, c.output)))));
+                builtinBox.querySelector("summary span").textContent = `(${commands.length})`;
+            } catch (e) { builtinBody.replaceChildren(emptyRow(2, `Could not load: ${e.message}`)); }
+        }
         const regen = h("button", {class: "btn small", type: "button", onclick: regenerate}, "Generate a new host key");
         const tokenRows = h("tbody", {}), tokenName = h("input", {type: "text", maxlength: 64, placeholder: "What it is for", "aria-label": "Token name", required: true});
         const tokenMsg = h("p", {class: "msg", role: "status"}), newToken = h("div", {class: "fingerprint", hidden: true});
@@ -1118,7 +1128,8 @@
             }),
             h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, "Fake command responses"),
                 h("button", {class: "btn small", type: "button", onclick: () => rows.append(cmdRow())}, "Add command")),
-                h("p", {class: "hint"}, "Exact matches override the built-ins (whoami, id, pwd, hostname, uname, echo)."), rows),
+                h("p", {class: "hint"}, "Exact matches override the built-ins listed below."), rows,
+                builtinBox),
             h("div", {class: "save-bar"}, h("button", {class: "btn primary", type: "submit"}, "Save changes"), h("button", {class: "btn", type: "button", onclick: load}, "Discard"), msg));
         root.append(h("div", {class: "page-head"}, h("div", {}, h("h1", {}, "Settings"), h("p", {}, "Change how the honeypot presents itself and behaves."))), form, tokens);
 
@@ -1171,6 +1182,7 @@
             rows.replaceChildren(...Object.entries(c.commands).map(([k, v]) => cmdRow(k, v)));
             refreshVisibility();
             await loadTokens();
+            loadBuiltins();
         }
         async function save(e) {
             e.preventDefault();
