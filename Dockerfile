@@ -6,7 +6,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-COPY main.py geo.py update_geo.py seed_data.py index.html palette.css world.json ./
+COPY main.py geo.py download_dbs.py seed_data.py index.html palette.css world.json ./
 
 # The container never needs root: Docker binds the privileged host ports and forwards them.
 RUN useradd --system --uid 10001 --create-home honey && mkdir -p /data && chown honey:honey /data

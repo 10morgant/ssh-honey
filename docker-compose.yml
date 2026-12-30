@@ -17,7 +17,7 @@ services:
       # dashboard: localhost only; reach it through an SSH tunnel or a TLS reverse proxy
       - "127.0.0.1:8080:8080"
     volumes:
-      # honeypot.db, host keys and dbip-city-lite.mmdb, stored on the host
+      # honeypot.db, host keys and the IP data files (download_dbs.py), stored on the host
       - ${DATA_DIR:-./data}:/data
     read_only: true
     tmpfs:

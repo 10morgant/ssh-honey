@@ -697,7 +697,7 @@ async def stats(request):
         "top": {"IPs": top("ip", "connect"), "Usernames": top("username", "login"),
                 "Passwords": top("data", "login"), "Commands": top("data", "command")},
         "sessions": session_rows("", [], 8, 0),
-        "recent": [e | {"geo": geo.lookup(e["ip"])} for e in query("SELECT * FROM events WHERE kind!='response' ORDER BY id DESC LIMIT 14")],
+        "recent": [e | {"geo": geo.lookup(e["ip"]), "net": geo.network(e["ip"])} for e in query("SELECT * FROM events WHERE kind!='response' ORDER BY id DESC LIMIT 14")],
     })
 
 
@@ -766,7 +766,7 @@ async def stats_detail(request):
                        "sources": len(visits), "returning": sum(1 for n in visits.values() if n > 1)},
         "hours": hours, "weekdays": weekdays,
         "durations": [{"label": label, "n": n} for (label, _), n in zip(DURATION_BUCKETS, durations)],
-        "countries": countries[:10], "unlocated": unlocated,
+        "countries": countries[:10], "unlocated": unlocated, "networks": network_summary(since),
         "top": {"Source IPs": top("ip", "connect"), "Usernames": top("username", "login"),
                 "Passwords": top("data", "login"), "Commands": top("data", "command"),
                 "SSH clients": top("data", "client"), "Public keys offered": top("data", "pubkey")},
@@ -825,10 +825,32 @@ ACTIVITY = {
 }
 
 
+def network_summary(since):
+    """Connections grouped by network owner, plus how many came from Tor exits and cloud providers."""
+    geo.status()
+    owners, clouds, tor, unknown = {}, {}, 0, 0
+    for row in query("SELECT ip, COUNT(*) n FROM events WHERE kind='connect' AND time>=? GROUP BY ip", since):
+        net = geo.network(row["ip"])
+        if not net:
+            unknown += row["n"]
+            continue
+        if net["asn"]:
+            name = f"AS{net['asn']} {net['org']}".strip()
+            owners[name] = owners.get(name, 0) + row["n"]
+        if net["tor"]:
+            tor += row["n"]
+        if net["cloud"]:
+            clouds[net["cloud"]] = clouds.get(net["cloud"], 0) + row["n"]
+    ranked = lambda d: [{"name": k, "n": v} for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+    return {"owners": ranked(owners), "clouds": ranked(clouds), "tor": tor, "unknown": unknown,
+            "available": bool(geo.status()["asn"])}
+
+
 def session_rows(where, args, limit, offset, order="s.id DESC"):
     rows = query(f"{SESSION_SELECT} {where} ORDER BY {order} LIMIT ? OFFSET ?", *args, limit, offset)
     for row in rows:
         row["geo"] = geo.lookup(row["ip"])
+        row["net"] = geo.network(row["ip"])
     return rows
 
 
@@ -945,7 +967,8 @@ async def session(request):
                   "FROM events WHERE kind='pubkey' AND data=?", key, key)[0]
             for key in dict.fromkeys(e["data"] for e in events if e["kind"] == "pubkey")]
     return web.json_response({
-        "session": rows[0] | {"active": sid in active, "geo": geo.lookup(rows[0]["ip"])},
+        "session": rows[0] | {"active": sid in active, "geo": geo.lookup(rows[0]["ip"]),
+                                              "net": geo.network(rows[0]["ip"])},
         "events": events, "keys": keys, "related": related(rows[0])})
 
 

@@ -45,8 +45,8 @@ match. If you run Compose as root (a fresh VPS, say), Docker creates `./data`
 owned by root: either `chown 1000:1000 data` before starting, or set
 `PUID=0`/`PGID=0` to run as root inside the container (capabilities are
 dropped and the filesystem is read-only either way). Because `./data` is also where
-`update_geo.py` writes by default, running it on the host is enough for the
-container to pick up the GeoIP file. Seed demo data with
+`download_dbs.py` writes by default, running it on the host is enough for the
+container to pick up the IP data files. Seed demo data with
 `docker compose run --rm --entrypoint python honeypot seed_data.py --database /data/honeypot.db`
 or run `python seed_data.py --database data/honeypot.db` on the host.
 Attacker IPs are preserved on Linux (iptables DNAT); Docker Desktop on macOS
@@ -121,21 +121,40 @@ application's schema. Running the script again appends more data. Data older
 than the configured retention period will be removed by the application.
 Run `python seed_data.py --help` for all options.
 
-## Geolocation
+## Export credentials
 
-The dashboard shows a map and per-country stats using an offline database,
-so no IP address is ever sent to a third party. Fetch it once, and again
-monthly to refresh:
+`python export_credentials.py -o credentials.csv` writes every captured login
+attempt (time, IP, username, password, session). Add `--unique` for one row per
+username/password pair with a count and first/last seen. Without `-o` it prints
+to stdout; `--database` overrides the database path. It opens the database
+read-only, so it is safe to run while the honeypot is running.
+
+## IP enrichment (location, network owner, Tor, cloud)
+
+The dashboard shows a map, per-country stats, the network (ASN and operator)
+behind each IP, and tags for Tor exit nodes and cloud providers. All of it uses
+offline files, so no IP address is ever sent to a third party. Fetch them once,
+and again monthly to refresh:
 
 ```
-python update_geo.py
+python download_dbs.py            # everything
+python download_dbs.py tor cloud  # or only some: city, asn, tor, cloud
 ```
 
-This downloads [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite)
-(CC BY 4.0, attribution shown in the dashboard) to `data/dbip-city-lite.mmdb`.
-Set `GEOIP_DB` to use another MaxMind-format file. Updates are picked up
-without a restart. Without the file, the map shows a hint instead.
-Lookups happen at view time, so old sessions gain locations too.
+This downloads, into `data/`:
+
+- `dbip-city-lite.mmdb`: [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite) for locations
+- `dbip-asn-lite.mmdb`: [DB-IP ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) for network owners
+  (both CC BY 4.0, attribution shown in the dashboard)
+- `tor-exits.txt`: the Tor Project's exit node list
+- `cloud-ranges.json`: published address ranges of AWS, Google Cloud, Oracle Cloud and Cloudflare. Other
+  hosting providers (DigitalOcean, Hetzner, OVH, Azure and more) are recognised by AS number.
+
+Set `GEOIP_DB` to use another MaxMind-format city file and `GEOIP_ASN_DB` for the ASN file; the Tor and
+cloud files are read from the same directory as the city file. Updates are picked up
+without a restart, and any file may be missing: that feature then shows a hint or is skipped.
+Lookups happen at view time, so old sessions gain the data too. The Tor list and cloud ranges change
+often, so refresh them more frequently (for example daily from cron) if you rely on the tags.
 
 Accuracy is city-level at best. Private and documentation IPs (including
 those from `seed_data.py` unless run with `--geo`) show as "Unknown". The map outline comes from

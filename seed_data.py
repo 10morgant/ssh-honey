@@ -30,7 +30,7 @@ def geo_pool(rng, size=150, per_country=8):
     import geo
 
     if not geo.status()["available"]:
-        raise SystemExit("--geo needs the GeoIP database: run python update_geo.py")
+        raise SystemExit("--geo needs the GeoIP database: run python download_dbs.py")
     pool, countries = [], {}
     for _ in range(size * 2000):
         if len(pool) >= size:

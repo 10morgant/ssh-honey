@@ -182,6 +182,8 @@
         tbody tr.link { cursor: pointer }
         tbody tr.link:hover { background: var(--accent-subtle) }
         td a:hover { color: var(--accent-text) }
+        .badge { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--border-control); border-radius: 9px; color: var(--text-muted); font-size: 10px; white-space: nowrap }
+        .net { margin-top: 2px; font-size: 11px }
         .tag { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11px }
         .tag::before { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); content: "" }
         .tag.commands { color: var(--text) }
@@ -367,6 +369,8 @@
 
     const flag = c => c && c.length === 2 ? String.fromCodePoint(...[...c.toUpperCase()].map(ch => 127397 + ch.charCodeAt(0))) : "";
     const where = g => g ? [g.city, g.country].filter(Boolean).join(", ") : "Unknown";
+    const netName = n => n ? [n.asn ? `AS${n.asn}` : "", n.org].filter(Boolean).join(" ") : "";
+    const netTags = n => n ? [n.tor ? "Tor exit" : null, n.cloud].filter(Boolean).map(t => h("span", {class: "badge"}, t)) : [];
     const withFlag = (g, text) => g ? [h("span", {"aria-hidden": "true"}, flag(g.country_code) + " "), text] : text;
     const filterCountry = (code, name) => { Object.assign(state, blankFilters(), {country: code, countryName: name}); location.hash = "#/sessions"; };
     let worldPromise;
@@ -377,7 +381,8 @@
         return h("tr", {class: "link", onclick: go},
             h("td", {class: "mono"}, h("a", {href: `#/sessions/${s.id}`, onclick: e => e.stopPropagation()}, `#${s.id}`)),
             h("td", {class: "mono"}, s.ip),
-            h("td", {}, s.geo ? withFlag(s.geo, where(s.geo)) : h("span", {class: "muted"}, "Unknown")),
+            h("td", {}, s.geo ? withFlag(s.geo, where(s.geo)) : h("span", {class: "muted"}, "Unknown"),
+                s.net ? h("div", {class: "muted net"}, netName(s.net), ...netTags(s.net)) : null),
             h("td", {class: "mono"}, fmt(s.started)),
             h("td", {class: "mono"}, duration(s)),
             h("td", {}, activityTag(s)),
@@ -654,7 +659,7 @@
             let mapCard;
             if (!d.geo.database.available) {
                 mapCard = h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, "Where connections come from")),
-                    h("p", {class: "empty"}, "No GeoIP database installed. Run ", h("code", {}, "python update_geo.py"), " on the server, then reload."));
+                    h("p", {class: "empty"}, "No GeoIP database installed. Run ", h("code", {}, "python download_dbs.py"), " on the server, then reload."));
             } else {
                 const map = createMap(world, {onSelect: code => { location.hash = `#/map/${code}`; }});
                 const list = d.geo.countries.slice(0, 6), top = list[0]?.connections || 1;
@@ -736,7 +741,7 @@
         async function refresh(fly = false) {
             try { data = await api(`/api/stats?period=${state.period}`); } catch (e) { stage.replaceChildren(errorBox(e)); return; }
             if (!data.geo.database.available) {
-                stage.replaceChildren(h("p", {class: "empty"}, "No GeoIP database installed. Run ", h("code", {}, "python update_geo.py"), " on the server, then reload."));
+                stage.replaceChildren(h("p", {class: "empty"}, "No GeoIP database installed. Run ", h("code", {}, "python download_dbs.py"), " on the server, then reload."));
                 side.parentElement.hidden = true;
                 return;
             }
@@ -764,6 +769,12 @@
         const card = (title, ...content) => h("section", {class: "card pad"}, h("div", {class: "section-head"}, h("h2", {}, title)), ...content);
         const pct = (n, of) => of ? `${Math.round(n / of * 100)}%` : "0%";
         const duration = s => s < 1 ? "0s" : s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`;
+        function networkCards(n) {
+            if (!n.available) return h("p", {class: "credit"}, "No network database installed. Run ", h("code", {}, "python download_dbs.py"), " on the server for network owners, Tor and cloud tagging.");
+            const source = h("div", {}, ranking(n.clouds, i => i.name, "No cloud providers seen in this period."),
+                h("p", {class: "note"}, `${num(n.tor)} connection${n.tor === 1 ? "" : "s"} from Tor exit nodes.`));
+            return h("div", {class: "grid-eq"}, card("Top networks", ranking(n.owners, i => i.name, "No networks identified in this period.")), card("Cloud providers", source));
+        }
         function ranking(items, render, none = "None seen in this period.") {
             const top = items[0]?.n || 1;
             return items.length ? h("div", {class: "rank"}, items.map(i => h("div", {class: "rank-row"},
@@ -807,6 +818,7 @@
                     card("Top countries", ranking(x.countries.map(c => ({name: c.name, n: c.connections, code: c.code})), i => h("a", {href: `#/map/${i.code}`}, withFlag({country_code: i.code}, i.name))),
                         x.unlocated ? h("p", {class: "note"}, `${num(x.unlocated)} from unknown locations.`) : null),
                     card("Top source IPs", ranking(ips, i => h("a", {href: "#/sessions", onclick: e => { e.preventDefault(); filterIp(i.name); }}, i.name)))),
+                networkCards(x.networks),
                 h("div", {class: "grid-eq"},
                     card("Usernames tried", ranking(x.top.Usernames)), card("Passwords tried", ranking(x.top.Passwords))),
                 h("div", {class: "grid-eq"},
@@ -913,7 +925,8 @@
                 h("div", {class: "page-head"}, h("div", {}, h("h1", {}, `Session #${s.id}`), h("p", {}, `From ${s.ip}`)),
                     h("button", {class: "btn danger", type: "button", onclick: () => blockIp(s.ip)}, "Block this IP")),
                 h("section", {class: "card facts"},
-                    fact("Source IP", s.ip), fact("Location", s.geo ? withFlag(s.geo, where(s.geo)) : "Unknown"), fact("Started", fmt(s.started)),
+                    fact("Source IP", s.ip), fact("Location", s.geo ? withFlag(s.geo, where(s.geo)) : "Unknown"),
+                    fact("Network", s.net ? [netName(s.net) || "Unknown", ...netTags(s.net)] : "Unknown"), fact("Started", fmt(s.started)),
                     fact("Duration", duration(s)), fact("Login attempts", num(s.logins)), fact("Commands", num(s.commands)),
                     fact("Port", s.port ? String(s.port) : "Unknown"), fact("Client", s.client ? h("span", {class: "mono"}, s.client) : "Not sent"),
                     fact("Fingerprint", s.hassh ? h("a", {class: "mono", href: "#/sessions", title: s.hassh, onclick: e => { e.preventDefault(); filterBy("hassh", s.hassh); }}, short(s.hassh)) : "Unknown"),
