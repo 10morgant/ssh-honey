@@ -427,6 +427,12 @@ def describe_session(process, sid, ip):
         log(sid, ip, "env", " ".join(f"{k}={v}" for k, v in sorted(process.env.items())))
 
 
+def answer(process, sid, ip, output):
+    """Send a command's output and record exactly what was sent."""
+    process.stdout.write(output)
+    log(sid, ip, "response", output)
+
+
 async def shell(process):
     sid, ip = process.get_extra_info("sid"), process.get_extra_info("peername")[0]
     user = (process.get_extra_info("username") or "root")[:64]
@@ -437,7 +443,7 @@ async def shell(process):
             if process.command is not None:
                 log(sid, ip, "command", process.command)
                 if cfg["allow_exec"]:
-                    process.stdout.write(run(process.command, user))
+                    answer(process, sid, ip, run(process.command, user))
                 else:
                     process.stderr.write("This account is currently not available.\n")
                 return
@@ -465,7 +471,7 @@ async def shell(process):
                     break
                 if command:
                     log(sid, ip, "command", command)
-                    process.stdout.write(run(command, user, state))
+                    answer(process, sid, ip, run(command, user, state))
     except (TimeoutError, asyncssh.Error, OSError):
         pass
     finally:
@@ -691,7 +697,7 @@ async def stats(request):
         "top": {"IPs": top("ip", "connect"), "Usernames": top("username", "login"),
                 "Passwords": top("data", "login"), "Commands": top("data", "command")},
         "sessions": session_rows("", [], 8, 0),
-        "recent": [e | {"geo": geo.lookup(e["ip"])} for e in query("SELECT * FROM events ORDER BY id DESC LIMIT 14")],
+        "recent": [e | {"geo": geo.lookup(e["ip"])} for e in query("SELECT * FROM events WHERE kind!='response' ORDER BY id DESC LIMIT 14")],
     })
 
 

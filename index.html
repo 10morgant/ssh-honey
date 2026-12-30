@@ -222,6 +222,8 @@
         .event-kind { color: var(--text-muted); font-size: 11px }
         .event-data { min-width: 0; overflow-wrap: anywhere; font-family: ui-monospace, monospace }
         .event.command .event-data { padding: 5px 9px; border-radius: 6px; background: var(--surface-sunken) }
+        .event.response .event-data { white-space: pre-wrap; color: var(--text-muted) }
+        .event.response::before { background: var(--border) }
         .event.command .event-data::before { color: var(--accent-text); content: "$ " }
         .cred { color: var(--text-muted) }
         .cred b { color: var(--accent-text); font-weight: 600 }
@@ -596,7 +598,7 @@
     }
 
     /* ---------- Overview ---------- */
-    const kinds = {connect: "Connected", disconnect: "Disconnected", login: "Login attempt", auth: "Logged in", command: "Command", client: "Client software", hassh: "Client fingerprint", negotiated: "Negotiated", pubkey: "Public key offered", forward: "Port forward", request: "Requested", terminal: "Terminal", env: "Environment", subsystem: "Subsystem", debug: "Debug message"};
+    const kinds = {connect: "Connected", disconnect: "Disconnected", login: "Login attempt", auth: "Logged in", command: "Command", response: "Sent back", client: "Client software", hassh: "Client fingerprint", negotiated: "Negotiated", pubkey: "Public key offered", forward: "Port forward", request: "Requested", terminal: "Terminal", env: "Environment", subsystem: "Subsystem", debug: "Debug message"};
     function deltaText(now, before, d) {
         if (!d.previous.comparable) return "Earlier period not retained";
         if (!before) return now ? `New: none in the previous ${periodName()}` : `None in this or the previous ${periodName()}`;
@@ -924,7 +926,7 @@
                         h("span", {class: "event-kind"}, kinds[e.kind] || e.kind),
                         e.kind === "login"
                             ? h("span", {class: "event-data cred"}, "user ", h("b", {}, e.username || "(blank)"), "  password ", h("b", {}, e.data || "(blank)"))
-                            : h("span", {class: "event-data"}, e.data || "")))) : h("p", {class: "empty"}, "No events recorded.")));
+                            : h("span", {class: "event-data"}, e.data || (e.kind === "response" ? "(no output)" : ""))))) : h("p", {class: "empty"}, "No events recorded.")));
         }
         const crumb = () => h("a", {class: "crumb", href: "#/sessions"}, "← All sessions");
         const secs = x => x < 1 ? `${Math.round(x * 1000)} ms` : `${x.toFixed(1)} s`;
